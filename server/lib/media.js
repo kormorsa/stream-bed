@@ -119,13 +119,22 @@ function waterXY(pos, w, h) {
   return { x: xs[col], y: ys[row] }
 }
 
+// The colour goes into the filtergraph unquoted, where a comma starts another
+// filter — and some filters read files. Only a colour name or hex value, with an
+// optional alpha, gets through; anything else falls back to the default.
+const COLOR = /^(?:[a-z]+|(?:#|0x)[0-9a-f]{6}(?:[0-9a-f]{2})?)(?:@(?:0x[0-9a-f]{1,2}|\d*\.?\d+))?$/i
+const waterColor = () => {
+  const c = String(conf('water_color') || '').trim()
+  return COLOR.test(c) ? c : 'white@0.6'
+}
+
 function watermarkFilters(pos) {
   const mode = conf('watermark')
   if (!mode) return []
   if (mode === 1) {
     const size = Math.round((conf('water_size') || 24) * 1.6)
     const { x, y } = waterXY(pos, 'text_w', 'text_h')
-    return [`drawtext=text='${String(conf('water_text')).replace(/['\\:]/g, '')}':fontsize=${size}:fontcolor=${conf('water_color') || 'white@0.6'}:x=${x}:y=${y}:shadowcolor=black@0.4:shadowx=1:shadowy=1`]
+    return [`drawtext=text='${String(conf('water_text')).replace(/['\\:]/g, '')}':fontsize=${size}:fontcolor=${waterColor()}:x=${x}:y=${y}:shadowcolor=black@0.4:shadowx=1:shadowy=1`]
   }
   // basename-only: the path comes from admin settings, keep it inside DATA_DIR
   const img = join(DATA_DIR, basename(conf('water_img') || 'watermark.png'))

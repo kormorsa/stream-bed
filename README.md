@@ -194,7 +194,7 @@ DATA_DIR=/tmp/vh-pipe PORT=8097 ADMIN_PASSWORD=TestPass123 node server/server.js
 BASE=http://localhost:8097 DATA_DIR=/tmp/vh-pipe bash test/pipeline.sh
 ```
 
-`test/pipeline.sh` — 39 assertions, needs ffmpeg. Generates its own footage, then
+`test/pipeline.sh` — 41 assertions, needs ffmpeg. Generates its own footage, then
 checks that a public link survives a real transcode, that the watermark is
 genuinely burned into the pixels, that `max_width` scaling works, and that the
 minimum-resolution gate, image pipeline and local moderation all behave, and that an

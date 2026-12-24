@@ -180,7 +180,7 @@ DATA_DIR=/tmp/vh-pipe PORT=8097 ADMIN_PASSWORD=TestPass123 node server/server.js
 BASE=http://localhost:8097 DATA_DIR=/tmp/vh-pipe bash test/pipeline.sh
 ```
 
-`test/pipeline.sh`（39 条断言，需要 ffmpeg）——自己用 ffmpeg 造素材，验证真实
+`test/pipeline.sh`（41 条断言，需要 ffmpeg）——自己用 ffmpeg 造素材，验证真实
 转码后公开链接不失效、水印像素级确实烧录、`max_width` 等比缩放、最低分辨率
 拦截、图片管线、本地鉴黄命中隔离，以及外部审核服务收到的地址确实能取到文件。
 

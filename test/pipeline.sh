@@ -25,6 +25,7 @@ ffmpeg -v error -y -f lavfi -i testsrc=size=640x360:rate=25:duration=6 \
        -f lavfi -i sine=frequency=440:duration=6 \
        -c:v libx264 -pix_fmt yuv420p -c:a aac "$M/clip.mkv"
 ffmpeg -v error -y -f lavfi -i testsrc=size=640x360:rate=25:duration=4 -c:v libx264 -pix_fmt yuv420p "$M/wm.mkv"
+ffmpeg -v error -y -f lavfi -i testsrc=size=640x360:rate=25:duration=5 -c:v libx264 -pix_fmt yuv420p "$M/wmcolor.mkv"
 ffmpeg -v error -y -f lavfi -i testsrc=size=1280x720:rate=25:duration=3 -c:v libx264 -pix_fmt yuv420p "$M/big.mkv"
 ffmpeg -v error -y -f lavfi -i testsrc=size=160x90:rate=25:duration=2   -c:v libx264 -pix_fmt yuv420p "$M/tiny.mp4"
 ffmpeg -v error -y -f lavfi -i testsrc=size=800x600:duration=1 -frames:v 1 "$M/photo.jpg"
@@ -98,6 +99,15 @@ let d=0; for(let i=0;i<Math.min(a.length,b.length);i++) if(Math.abs(a[i]-b[i])>1
 console.log(d>200?'YES':'NO('+d+')')
 " "$M/c_wm.png" "$M/c_orig.png")"
 set_conf '{"watermark":0}'
+
+echo
+echo "== watermark colour is a colour, not a piece of filtergraph =="
+# The extra filter would halve the picture, so the output width tells whether it ran.
+set_conf '{"watermark":1,"water_color":"white,crop=320:180:0:0,drawtext=text=x"}'
+NC=$(upload wmcolor.mkv | sed 's/.*"name":"\([^"]*\)".*/\1/'); wait_done "$NC" >/dev/null
+ck "extra filter in water_color never runs" "640" "$(ffprobe -v error -select_streams v -show_entries stream=width -of csv=p=0 "$(diskfile "$NC")")"
+ck "watermark job still succeeds" "none failed" "$(curl -s $B/api/admin/jobs "${A[@]}" | grep -q '"status":"failed"' && echo "a job failed" || echo "none failed")"
+set_conf '{"watermark":0,"water_color":"white@0.6"}'
 
 echo
 echo "== max_width downscale (unquoted min() used to break the filtergraph) =="
