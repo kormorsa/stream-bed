@@ -3,3 +3,5 @@ frontend/dist/
 data/
 .env
 *.log
+.runtime/
+.claude/

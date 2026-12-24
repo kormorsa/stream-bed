@@ -72,6 +72,7 @@ Or `docker compose up -d`.
 | --- | --- | --- |
 | `ADMIN_PASSWORD` | `change-me` | Password for the admin account created on first boot (**change it**) |
 | `PORT` | `8080` | Listen port |
+| `HOST` | every interface | Bind address. `127.0.0.1` keeps the site on this machine only |
 | `DATA_DIR` | `/app/data` | Data directory (videos, thumbnails, SQLite) |
 | `TRUST_PROXY` | `1` | Read the real client IP from `X-Forwarded-For` behind a reverse proxy |
 | `FFMPEG_PATH` | `ffmpeg` | Path to a custom ffmpeg binary |
@@ -102,7 +103,7 @@ Or `docker compose up -d`.
 | `POST /api/videos?name=…&visibility=…` | Upload (binary body). Guests too, if guest uploads are enabled |
 | `GET /api/videos?page=&q=&status=&visibility=` | Own videos; admins add `all=1` for the whole site |
 | `GET /api/videos/<name>` | One item (owner or admin) |
-| `PATCH /api/videos/<name>` | Change visibility, `{visibility:"public"\|"private"}` |
+| `PATCH /api/videos/<name>` | Change visibility, `{visibility:"public"\|"private"\|"protected"}` |
 | `DELETE /api/videos/<name>` | Move to the recycle bin |
 | `POST /api/videos/bulk` | One action over many names; each is authorised on its own |
 | `GET/POST /api/videos/<name>/shares` | List / issue share links (link-only files) |
@@ -148,8 +149,8 @@ Or `docker compose up -d`.
 ├── server/
 │   ├── server.js   # entry point: API / media streaming / player pages / static
 │   └── lib/        # db · config · auth · security · upload · media · moderate · player
-│                   # shares · organize · backup · webhooks · resumable · i18n · captcha
-├── test/           # smoke.sh · pipeline.sh · captcha.test.mjs
+│                   # lifecycle · shares · organize · backup · webhooks · resumable · i18n · captcha
+├── test/           # smoke.sh · pipeline.sh · captcha.test.mjs · session.test.mjs
 ├── Dockerfile      # multi-stage build, single container, ffmpeg included
 └── docker-compose.yml
 ```
@@ -180,11 +181,11 @@ DATA_DIR=/tmp/vh-test PORT=8098 ADMIN_PASSWORD=TestPass123 node server/server.js
 BASE=http://localhost:8098 ADMIN_PASSWORD=TestPass123 bash test/smoke.sh
 ```
 
-`test/smoke.sh` — 291 assertions, no ffmpeg required. Covers registration and the
+`test/smoke.sh` — 314 assertions, no ffmpeg required. Covers registration and the
 CAPTCHA, visibility and gallery filtering, share-link formats, the bilingual API,
 uploads that must not be executable, the last administrator that must not be
 lockable, public endpoints that must not leak IPs, settings clamping, quarantined
-content that must not be re-uploadable, quotas and hotlink protection,
+content that must not be re-uploadable or restorable by its uploader, quotas and hotlink protection,
 authorization boundaries, cache directives that must never outlive an access
 rule, and Range/path-traversal handling.
 
@@ -193,15 +194,16 @@ DATA_DIR=/tmp/vh-pipe PORT=8097 ADMIN_PASSWORD=TestPass123 node server/server.js
 BASE=http://localhost:8097 DATA_DIR=/tmp/vh-pipe bash test/pipeline.sh
 ```
 
-`test/pipeline.sh` — 33 assertions, needs ffmpeg. Generates its own footage, then
+`test/pipeline.sh` — 39 assertions, needs ffmpeg. Generates its own footage, then
 checks that a public link survives a real transcode, that the watermark is
 genuinely burned into the pixels, that `max_width` scaling works, and that the
-minimum-resolution gate, image pipeline and local moderation all behave.
+minimum-resolution gate, image pipeline and local moderation all behave, and that an
+external moderation service is sent a URL it can really fetch.
 
-The CAPTCHA module has unit tests that need no running server:
+The CAPTCHA and session-renewal modules have unit tests that need no running server:
 
 ```bash
-node --test test/captcha.test.mjs
+node --test test/captcha.test.mjs test/session.test.mjs
 ```
 
 ## 🔒 Security notes
@@ -237,6 +239,13 @@ node --test test/captcha.test.mjs
   false-negative rates (pale walls and beaches trip it easily). For commercial
   use, switch to the external moderation API mode and connect a real content
   safety service.
+- While moderation is on, a new file answers `503` until it has been checked. An
+  external service receives a signed URL built from the **link domain** setting;
+  if that is blank it gets `http://127.0.0.1:<port>`, which only works for a
+  service on the same machine.
+- A quarantine survives the uploader deleting, restoring or re-uploading the file.
+  Only an administrator can lift it, and permanently deleting a quarantined file
+  puts its hash on the blocklist.
 
 ## 🌏 Bilingual
 

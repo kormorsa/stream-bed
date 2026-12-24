@@ -51,6 +51,18 @@ export const readJson = async (req, max) => {
   try { return JSON.parse(await readBody(req, max)) } catch { return {} }
 }
 
+/**
+ * public    — listed in the gallery, direct link works
+ * private   — unlisted, direct link still works (an obscure URL, not a lock)
+ * protected — every direct URL refused; reachable only via a share link
+ *
+ * Defined once: three hand-written copies of this check used to disagree, and
+ * the two on the upload paths did not know about `protected` — so a file sent up
+ * as link-only quietly fell back to the account default and went public.
+ */
+export const VISIBILITIES = ['public', 'private', 'protected']
+export const asVisibility = v => (VISIBILITIES.includes(v) ? v : null)
+
 /** Filenames coming from users are reduced to a safe charset. */
 export const safeName = s => String(s || 'file').replace(/[^\w.()\-一-鿿]/g, '_').slice(-120)
 

@@ -11,8 +11,9 @@ import { conf, confNum } from './config.js'
 import * as media from './media.js'
 import { moderate } from './moderate.js'
 import { hashBlocked, logUpload, storageReason, diskReason, diskLow, diskInfo } from './security.js'
-import { safeName, nowIso } from './util.js'
+import { safeName, nowIso, asVisibility } from './util.js'
 import { emit } from './webhooks.js'
+import { mintGrant } from './shares.js'
 
 export const DATA_DIR = process.env.DATA_DIR || join(process.cwd(), 'data')
 export const VIDEOS_DIR = join(DATA_DIR, 'videos')
@@ -20,7 +21,9 @@ export const THUMBS_DIR = join(DATA_DIR, 'thumbs')
 export const TMP_DIR = join(DATA_DIR, 'tmp')
 for (const d of [VIDEOS_DIR, THUMBS_DIR, TMP_DIR]) mkdirSync(d, { recursive: true })
 
-const VIDEO_EXTS = new Set('mp4,webm,mov,m4v,mkv,avi,ts,flv,wmv,3gp,mpg,mpeg,rmvb,rm'.split(','))
+/** What was asked for, else the uploader's own default, else the site's. */
+export const uploadVisibility = (asked, user) =>
+  asVisibility(asked) || asVisibility(user?.default_visibility) || asVisibility(conf('default_visibility')) || 'public'
 
 export function classifyExt(ext) {
   const vids = new Set((conf('extensions') || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean))
@@ -241,7 +244,8 @@ async function runPipeline(name) {
   // moderation on the final stored file
   const finalFile = file
   if (finalFile && conf('check_img')) {
-    const { score, flagged } = await moderate(finalFile, name, row.kind, `/v/${name}`)
+    // The grant is what lets an external auditor past the "still under review" gate.
+    const { score, flagged } = await moderate(finalFile, name, row.kind, `/v/${name}?k=${mintGrant(name)}`)
     q.run('UPDATE videos SET mod_score=? WHERE name=?', score, name)
     if (flagged) {
       if (conf('check_action') === 'delete') {
@@ -281,10 +285,7 @@ export async function acceptUpload(req, { user, ip, region, orig, visibility }) 
     return { status: 400, error: ['up.badType'] }
   }
 
-  // uploader's own default unless the request asks for something specific
-  const vis = visibility === 'private' || visibility === 'public'
-    ? visibility
-    : (user?.default_visibility || conf('default_visibility') || 'public')
+  const vis = uploadVisibility(visibility, user)
 
   const tooLarge = ['up.tooLarge', confNum('max_size_mb')]
 
@@ -345,12 +346,12 @@ export async function storeUpload({ tmp, up, orig, ext, kind, vis, user, ip, reg
   // the *uploaded* extension, and never changes afterwards. Matching on the
   // `ext` column instead would miss once the pipeline rewrites it (mkv → mp4),
   // and the follow-up INSERT would then collide on this same primary key.
-  const dup = q.get('SELECT name, status, stored, visibility FROM videos WHERE name = ?', name)
-  if (dup && dup.status !== 'recycled') {
+  const dup = q.get('SELECT name, status, held, stored, visibility FROM videos WHERE name = ?', name)
+  if (dup && (dup.status !== 'recycled' || dup.held)) {
     try { unlinkSync(tmp) } catch {}
     // Quarantined content must not come back as a "successful" upload handing
-    // out a link that only ever answers 451.
-    if (dup.status === 'banned') {
+    // out a link that only ever answers 451 — nor by way of the recycle bin.
+    if (dup.status === 'banned' || dup.held) {
       logUpload({ ...logBase, name: dup.name, size: up.size, status: 'rejected', msg: ['up.banned'] })
       return refuse(403, ['up.banned'])
     }

@@ -66,6 +66,9 @@ const M = {
   'up.storageFull':        ['站点存储已达上限 ({0}GB)，请联系管理员清理', 'Site storage is full ({0}GB) — contact the administrator'],
   'up.dedup':              ['秒传(内容去重)', 'Instant upload (deduplicated)'],
 
+  // ---- recycle bin ----
+  'bin.notInBin':          ['该文件不在回收站中，无需恢复', 'That file is not in the recycle bin'],
+
   // ---- moderation ----
   'mod.deleted':           ['审核命中-已删除', 'Flagged by moderation — deleted'],
   'mod.quarantined':       ['审核命中-已隔离', 'Flagged by moderation — quarantined'],
@@ -105,12 +108,13 @@ const M = {
   'p.expiresOn':           ['{0} 过期', 'expires {0}'],
   'p.viewsLeft':           ['还可播放 {0} 次', '{0} views left'],
   'p.needsShareLink':      ['该内容仅可通过分享链接访问', 'This content is only reachable through a share link'],
-  'p.poweredBy':           ['由 {0} 提供 — 自托管视频床', 'Powered by {0} — self-hosted video hosting'],
   'p.htmlLang':            ['zh-CN', 'en'],
 
   // ---- content ----
   'c.notFound':            ['未找到', 'Not found'],
   'c.underReview':         ['内容审核中', 'Content under review'],
+  'c.underReviewHint':     ['审核通过后即可播放，页面会自动刷新。', 'It will play once the check is done. This page refreshes by itself.'],
+  'c.quarantined':         ['该内容已被隔离，无法播放', 'This content has been quarantined and cannot be played'],
   'c.exploreClosed':       ['广场未开放', 'The gallery is not public'],
   'c.statsClosed':         ['统计未开放', 'Statistics are not public'],
   'c.statsLoginRequired':  ['请登录后查看统计', 'Sign in to view statistics'],

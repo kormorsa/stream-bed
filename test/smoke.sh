@@ -244,6 +244,25 @@ ck "retention prunes" "1" "$(curl -s -X PUT $B/api/admin/settings "${A[@]}" -H '
 ck "delete removes it" '"ok":true' "$(curl -s -X DELETE "$B/api/admin/backups/$(curl -s $B/api/admin/backups "${A[@]}" | sed 's/.*"file":"\([^"]*\)".*/\1/')" "${A[@]}")"
 curl -s -X PUT $B/api/admin/settings "${A[@]}" -H 'Content-Type: application/json' -d '{"backup_keep":7}' -o/dev/null
 
+echo "== uploading straight to protected =="
+# The upload endpoints used to know only public/private, so asking for the
+# strictest level quietly published the file instead.
+head -c 73000 /dev/urandom > sec1.mp4
+UPV=$(curl -s -X POST "$B/api/videos?name=sec1.mp4&visibility=protected" "${A[@]}" --data-binary @sec1.mp4)
+NSEC=$(echo "$UPV" | sed 's/.*"name":"\([^"]*\)".*/\1/')
+ck "single upload keeps protected" '"visibility":"protected"' "$UPV"
+ck "direct link refused at once"   "403" "$(curl -s -o/dev/null -w '%{http_code}' "$B/v/$NSEC")"
+ck "never reached the gallery"     "" "$(curl -s "$B/api/public/videos?size=60" | grep -o "$NSEC")"
+ck "owner's list signs its thumbnail" "\"thumb\":\"/t/$NSEC?k=" "$(curl -s "$B/api/videos?size=60" "${A[@]}")"
+head -c 74000 /dev/urandom > sec2.mp4
+SECID=$(curl -s -X POST $B/api/uploads "${A[@]}" -H 'Content-Type: application/json' -d '{"name":"sec2.mp4","size":74000,"visibility":"protected"}' | sed 's/.*"id":"\([^"]*\)".*/\1/')
+curl -s -X PATCH "$B/api/uploads/$SECID?offset=0" "${A[@]}" --data-binary @sec2.mp4 -o/dev/null
+ck "resumable keeps protected"     '"visibility":"protected"' "$(curl -s -X POST "$B/api/uploads/$SECID/finish" "${A[@]}")"
+curl -s -X PATCH $B/api/me "${A[@]}" -H 'Content-Type: application/json' -d '{"default_visibility":"protected"}' -o/dev/null
+head -c 75000 /dev/urandom > sec3.mp4
+ck "account default honoured"      '"visibility":"protected"' "$(curl -s -X POST "$B/api/videos?name=sec3.mp4" "${A[@]}" --data-binary @sec3.mp4)"
+curl -s -X PATCH $B/api/me "${A[@]}" -H 'Content-Type: application/json' -d '{"default_visibility":"public"}' -o/dev/null
+
 echo "== share links (protected visibility) =="
 head -c 90000 /dev/urandom > prot.mp4
 PN=$(curl -s -X POST "$B/api/videos?name=prot.mp4" "${A[@]}" --data-binary @prot.mp4 | sed 's/.*"name":"\([^"]*\)".*/\1/')
@@ -536,6 +555,44 @@ curl -s -X POST "$B/api/videos/$NV/ban" "${A[@]}" -o/dev/null
 ck "re-upload rejected" "已被隔离" "$(curl -s -X POST "$B/api/videos?name=a.mp4" "${A[@]}" --data-binary @a.mp4)"
 ck "stream returns 451" "451" "$(curl -s -o/dev/null -w '%{http_code}' "$B/v/$NV")"
 curl -s -X POST "$B/api/videos/$NV/unban" "${A[@]}" -o/dev/null
+
+echo "== a quarantine outlasts the uploader's own delete and restore =="
+code() { curl -s -o/dev/null -w '%{http_code}' "$@"; }
+head -c 23000 /dev/urandom > held.mp4
+NH=$(curl -s -X POST "$B/api/videos?name=held.mp4" "${NT[@]}" --data-binary @held.mp4 | sed 's/.*"name":"\([^"]*\)".*/\1/')
+ck "restore needs a binned file"    "409" "$(code -X POST "$B/api/videos/$NH/restore" "${NT[@]}")"
+curl -s -X POST "$B/api/videos/$NH/ban" "${A[@]}" -o/dev/null
+ck "restore is not an unban"        "409" "$(code -X POST "$B/api/videos/$NH/restore" "${NT[@]}")"
+ck "still quarantined"              "451" "$(code "$B/v/$NH")"
+curl -s -X DELETE "$B/api/videos/$NH" "${NT[@]}" -o/dev/null
+ck "bin remembers the quarantine"   '"held":true' "$(curl -s "$B/api/recycle" "${NT[@]}")"
+ck "re-upload refused while binned" "已被隔离" "$(curl -s -X POST "$B/api/videos?name=held.mp4" "${NT[@]}" --data-binary @held.mp4)"
+ck "comes back quarantined"         '"status":"banned"' "$(curl -s -X POST "$B/api/videos/$NH/restore" "${NT[@]}")"
+ck "and still will not play"        "451" "$(code "$B/v/$NH")"
+curl -s -X POST $B/api/videos/bulk "${NT[@]}" -H 'Content-Type: application/json' -d "{\"action\":\"delete\",\"names\":[\"$NH\"]}" -o/dev/null
+curl -s -X POST $B/api/videos/bulk "${NT[@]}" -H 'Content-Type: application/json' -d "{\"action\":\"restore\",\"names\":[\"$NH\"]}" -o/dev/null
+ck "bulk restore is no way round"   "451" "$(code "$B/v/$NH")"
+curl -s -X DELETE "$B/api/videos/$NH/force" "${NT[@]}" -o/dev/null
+ck "purging it blocks the bytes"    "403" "$(code -X POST "$B/api/videos?name=held.mp4" "${NT[@]}" --data-binary @held.mp4)"
+ck "hash is on the blocklist"       "quarantined: held.mp4" "$(curl -s $B/api/admin/hashblack "${A[@]}")"
+head -c 24000 /dev/urandom > plain.mp4
+NPL=$(curl -s -X POST "$B/api/videos?name=plain.mp4" "${NT[@]}" --data-binary @plain.mp4 | sed 's/.*"name":"\([^"]*\)".*/\1/')
+curl -s -X DELETE "$B/api/videos/$NPL" "${NT[@]}" -o/dev/null
+ck "an ordinary restore still works" '"status":"ok"' "$(curl -s -X POST "$B/api/videos/$NPL/restore" "${NT[@]}")"
+ck "and plays again"                 "200" "$(code "$B/v/$NPL")"
+
+echo "== guest uploads =="
+head -c 25000 /dev/urandom > guest.mp4
+ck "guests refused by default"   "401" "$(code -X POST "$B/api/videos?name=guest.mp4" --data-binary @guest.mp4)"
+curl -s -X PUT $B/api/admin/settings "${A[@]}" -H 'Content-Type: application/json' -d '{"must_login":0,"allow_guest":1}' -o/dev/null
+ck "allowed once switched on"    '"orig":"guest.mp4"' "$(curl -s -X POST "$B/api/videos?name=guest.mp4" --data-binary @guest.mp4)"
+head -c 26000 /dev/urandom > guest2.mp4
+GID=$(curl -s -X POST $B/api/uploads -H 'Content-Type: application/json' -d '{"name":"guest2.mp4","size":26000}' | sed 's/.*"id":"\([^"]*\)".*/\1/')
+curl -s -X PATCH "$B/api/uploads/$GID?offset=0" --data-binary @guest2.mp4 -o/dev/null
+ck "resumable works for guests"  '"orig":"guest2.mp4"' "$(curl -s -X POST "$B/api/uploads/$GID/finish")"
+ck "guests reach nothing else"   "401" "$(code $B/api/videos)"
+curl -s -X PUT $B/api/admin/settings "${A[@]}" -H 'Content-Type: application/json' -d '{"must_login":1,"allow_guest":0}' -o/dev/null
+ck "and refused again when off"  "401" "$(code -X POST $B/api/uploads -H 'Content-Type: application/json' -d '{"name":"a.mp4","size":10}')"
 
 echo "== #8  per-IP quota independent of the log switch =="
 curl -s -X PUT $B/api/admin/settings "${A[@]}" -H 'Content-Type: application/json' -d '{"upload_logs":0,"daily_limit_ip":1}' -o/dev/null

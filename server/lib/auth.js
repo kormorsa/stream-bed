@@ -5,7 +5,7 @@
 import { scryptSync, timingSafeEqual, randomBytes } from 'node:crypto'
 import { q } from './db.js'
 import { conf, confNum } from './config.js'
-import { newToken, nowIso } from './util.js'
+import { newToken, nowIso, asVisibility } from './util.js'
 import { AppError } from './i18n.js'
 
 /** Everything a session or key can authorise. A session always gets all of them. */
@@ -15,7 +15,10 @@ export const ALL_SCOPES = new Set(SCOPES)
 export const parseScopes = s =>
   new Set(String(s || '').split(',').map(x => x.trim()).filter(x => SCOPES.includes(x)))
 
-const hours = () => Math.max(1, confNum('session_hours')) * 3600_000
+/** How long a session may sit idle, under the settings in force right now. */
+const idleWindow = remember => remember
+  ? Math.max(1, confNum('session_remember_days')) * 86400_000
+  : Math.max(1, confNum('session_hours')) * 3600_000
 
 // ---------- users ----------
 
@@ -40,7 +43,7 @@ export function createUser(username, password, role = 'uploader', dailyLimit = 0
   const r = q.run(
     `INSERT INTO users(username, pass_hash, salt, role, daily_limit, default_visibility, created)
      VALUES(?,?,?,?,?,?,?)`,
-    username, hash, salt, role, dailyLimit, visibility === 'private' ? 'private' : 'public', nowIso())
+    username, hash, salt, role, dailyLimit, asVisibility(visibility) || 'public', nowIso())
   return { id: Number(r.lastInsertRowid), username, role }
 }
 
@@ -70,9 +73,8 @@ export function ensureAdmin() {
 export function openSession(userId, remember = false) {
   const token = newToken()
   const now = Date.now()
-  const ttl = remember ? Math.max(1, confNum('session_remember_days')) * 86400_000 : hours()
-  q.run('INSERT INTO sessions(token, user_id, exp, born, seen) VALUES(?,?,?,?,?)',
-    token, userId, now + ttl, now, now)
+  q.run('INSERT INTO sessions(token, user_id, exp, born, seen, remember) VALUES(?,?,?,?,?,?)',
+    token, userId, now + idleWindow(remember), now, now, remember ? 1 : 0)
   q.run('DELETE FROM sessions WHERE exp < ?', now)
   return token
 }
@@ -82,10 +84,14 @@ export function openSession(userId, remember = false) {
  * out again — so someone using the site daily is never logged out mid-task,
  * while an abandoned session still dies on schedule. `session_max_days` is the
  * hard ceiling from first sign-in, so a session cannot live forever.
+ *
+ * The window is looked up, never derived from `exp - born`: that difference
+ * grows with every renewal, so a 12-hour session used to become an 18, 27, 40…
+ * hour one and an abandoned session outlived its setting by months.
  */
 function slide(sess, token) {
   const now = Date.now()
-  const ttl = Math.max(hours(), sess.exp - sess.born)   // preserve a "remember me" window
+  const ttl = idleWindow(sess.remember)
   if (sess.exp - now > ttl / 2) {
     // not yet halfway; only refresh the activity stamp, and only once a minute
     if (now - sess.seen > 60_000) q.run('UPDATE sessions SET seen=? WHERE token=?', now, token)
@@ -171,7 +177,7 @@ export function identify(req) {
   if (!raw) return null
   const now = Date.now()
 
-  const sess = q.get('SELECT user_id, exp, born, seen FROM sessions WHERE token = ?', raw)
+  const sess = q.get('SELECT user_id, exp, born, seen, remember FROM sessions WHERE token = ?', raw)
   if (sess && sess.exp > now) {
     const u = loadUser(sess.user_id)
     if (u) return { ...u, via: 'session', scopes: ALL_SCOPES, exp: slide(sess, raw) }

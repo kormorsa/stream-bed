@@ -13,7 +13,7 @@ import { handleApi } from './lib/routes.js'
 import { findFile, thumbPath, resumeJobs } from './lib/upload.js'
 import { sweepUploads } from './lib/resumable.js'
 import { startBackups } from './lib/backup.js'
-import { playerPage, unlockPage, gonePage, collectionPage } from './lib/player.js'
+import { playerPage, unlockPage, gonePage, waitPage, collectionPage } from './lib/player.js'
 import { getCollection, collectionItems } from './lib/organize.js'
 import {
   getShare, shareBlocked, shareNeedsPassword, checkSharePassword,
@@ -23,11 +23,12 @@ import { leechBlocked } from './lib/security.js'
 import { conf } from './lib/config.js'
 import { sharePwThrottled, noteSharePwFail } from './lib/auth.js'
 import { send, clientIp, readBody } from './lib/util.js'
-import { t, lang } from './lib/i18n.js'
+import { lang } from './lib/i18n.js'
 import { hasFfmpeg } from './lib/media.js'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT || 8080)
+const HOST = process.env.HOST || undefined      // unset = every interface
 const WWWROOT = join(ROOT, 'wwwroot')
 
 /**
@@ -168,6 +169,15 @@ function serveRange(req, res, file, type, extra = {}, st = null) {
   createReadStream(file).pipe(res)
 }
 
+/**
+ * With moderation on, a file is not public until it has been looked at. It used
+ * to stream from the moment the upload finished, which left whatever moderation
+ * was about to quarantine watchable for as long as the check took. The auditor
+ * itself gets through on a signed grant.
+ */
+const awaitingReview = v => v.status === 'processing' && !!conf('check_img')
+const PENDING_HEADERS = { 'Retry-After': '10', 'Cache-Control': 'no-store' }
+
 const validName = n => /^[\w.-]+$/.test(n) && !n.includes('..')
 
 function loadVideo(name) {
@@ -208,9 +218,13 @@ http.createServer(async (req, res) => {
       if (v.status === 'banned') return send(res, 451, 'content under review', 'text/plain', MEDIA_HEADERS)
       // A `protected` file has no working direct URL — only a share page can
       // mint the signed grant that opens it.
-      if (v.visibility === 'protected' && !verifyGrant(name, url.searchParams.get('k')))
+      const granted = verifyGrant(name, url.searchParams.get('k'))
+      if (awaitingReview(v) && !granted)
+        return send(res, 503, 'content under review', 'text/plain', { ...MEDIA_HEADERS, ...PENDING_HEADERS })
+      if (v.visibility === 'protected' && !granted)
         return send(res, 403, 'share link required', 'text/plain', MEDIA_HEADERS)
-      if (leechBlocked(req)) return send(res, 403, 'hotlink blocked', 'text/plain', MEDIA_HEADERS)
+      // The auditor sends no Referer; its grant already says who it is.
+      if (!awaitingReview(v) && leechBlocked(req)) return send(res, 403, 'hotlink blocked', 'text/plain', MEDIA_HEADERS)
       const file = findFile(v)
       if (!file) return send(res, 404, 'not found', 'text/plain', MEDIA_HEADERS)
 
@@ -263,11 +277,13 @@ http.createServer(async (req, res) => {
       const name = path.slice(3)
       const v = loadVideo(name)
       const L = lang(req, url)
-      if (!v || v.status === 'recycled') return send(res, 404, t(L, 'c.notFound'), 'text/plain', BASE_HEADERS)
+      if (!v || v.status === 'recycled') return send(res, 404, gonePage('c.notFound', L), 'text/html; charset=utf-8', BASE_HEADERS)
       if (v.status === 'banned')
-        return send(res, 451, `<h1>${t(L, 'c.underReview')}</h1>`, 'text/html; charset=utf-8', BASE_HEADERS)
+        return send(res, 451, gonePage('c.quarantined', L), 'text/html; charset=utf-8', BASE_HEADERS)
       if (v.visibility === 'protected')
         return send(res, 403, gonePage('p.needsShareLink', L), 'text/html; charset=utf-8', BASE_HEADERS)
+      if (awaitingReview(v))
+        return send(res, 503, waitPage(L), 'text/html; charset=utf-8', { ...BASE_HEADERS, ...PENDING_HEADERS })
       return send(res, 200, playerPage(v, L), 'text/html; charset=utf-8', BASE_HEADERS)
     }
 
@@ -275,7 +291,7 @@ http.createServer(async (req, res) => {
     if (path.startsWith('/c/')) {
       const L = lang(req, url)
       const c = getCollection(path.slice(3))
-      if (!c) return send(res, 404, t(L, 'coll.notFound'), 'text/plain', BASE_HEADERS)
+      if (!c) return send(res, 404, gonePage('coll.notFound', L), 'text/html; charset=utf-8', BASE_HEADERS)
       const items = collectionItems(c.id)
         // A collection is a curated list, not a way around a file's own setting:
         // link-only members stay out, since their whole point is refusing /v/.
@@ -296,7 +312,8 @@ http.createServer(async (req, res) => {
 
       const v = loadVideo(s.name)
       if (!v || v.status === 'recycled') return html(404, gonePage('share.notFound', L))
-      if (v.status === 'banned') return html(451, `<h1>${t(L, 'c.underReview')}</h1>`)
+      if (v.status === 'banned') return html(451, gonePage('c.quarantined', L))
+      if (awaitingReview(v)) return html(503, waitPage(L))
 
       // A share never outlives itself: the streaming grant is clamped to the
       // link's own expiry, so a 10-minute link cannot hand out 6 hours of video.
@@ -346,4 +363,4 @@ http.createServer(async (req, res) => {
     console.error(err)
     send(res, 500, { error: 'internal' })
   }
-}).listen(PORT, () => console.log(`stream-bed on :${PORT}`))
+}).listen(PORT, HOST, () => console.log(`stream-bed on ${HOST || ''}:${PORT}`))

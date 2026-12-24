@@ -1,26 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { toast } from '../toast'
-import { getToken, state, fmtSize, type Visibility } from '../api'
-import { langHeader, t } from '../i18n'
+import { fmtSize, state, type Visibility } from '../api'
+import Icon from '../components/Icon.vue'
+import ShareLinks from '../components/ShareLinks.vue'
+import StatusTag from '../components/StatusTag.vue'
+import StreamLines from '../components/StreamLines.vue'
+import VideoThumb from '../components/VideoThumb.vue'
+import VisPicker from '../components/VisPicker.vue'
+import { copyText } from '../clipboard'
+import { t } from '../i18n'
 import { LINK_FORMATS, linkFor, type LinkFormat } from '../links'
-import { RESUMABLE_FROM, uploadFile } from '../upload'
-
-interface Uploaded {
-  name: string; orig: string; size: number; kind?: string; status: string
-  url: string; player: string; embed: string; thumb: string
-}
-interface UpTask {
-  file: File; progress: number; done: boolean; err: string
-  resumed: number          // bytes the server already had when we reconnected
-  resumable: boolean
-}
+import { cancel, clearFinished, enqueue, results, tasks, uploading } from '../uploads'
 
 const dragOver = ref(false)
 const fileInput = ref<HTMLInputElement>()
-const tasks = ref<UpTask[]>([])
-const results = ref<Uploaded[]>([])
-const activeTab = ref<LinkFormat>('player')
+const format = ref<LinkFormat>('player')
 
 /** Per-batch visibility; defaults to the signed-in user's own preference. */
 const visibility = ref<Visibility>('public')
@@ -29,180 +23,162 @@ watch(() => state.me, me => { if (me) visibility.value = me.default_visibility |
 const accept = computed(() => {
   const c = state.conf
   if (!c) return 'video/*'
-  const parts = [ ...(c.extensions || 'mp4').split(',').map(e => '.' + e.trim()) ]
-  if (c.allow_images) parts.push(...(c.image_extensions || 'jpg,png').split(',').map(e => '.' + e.trim()))
   if (c.allow_other) return '*'
-  return parts.join(',')
+  const list = (s: string) => s.split(',').map(e => '.' + e.trim())
+  return [...list(c.extensions || 'mp4'), ...(c.allow_images ? list(c.image_extensions || 'jpg,png') : [])].join(',')
 })
+const needsLogin = computed(() => !!state.conf && !state.me && (!!state.conf.must_login || !state.conf.allow_guest))
 
-const tabs = LINK_FORMATS
+/** Link-only files have no link worth copying here; they get the share form instead. */
+const linkable = computed(() => results.value.filter(u => u.visibility !== 'protected'))
+// A guest has no say in visibility, so the site's own default applies.
+const add = (files?: FileList | null) => enqueue(files, () => (state.me ? visibility.value : ''))
 
-async function uploadOne(task: UpTask) {
-  try {
-    const j = await uploadFile(task.file, visibility.value, {
-      onProgress: (sent, total) => { task.progress = Math.round((sent / total) * 100) },
-      onResume: from => { task.resumed = from },
-    })
-    task.done = true
-    results.value.unshift(j)
-    if (j.status === 'processing') pollUntilDone(j)
-  } catch (e) {
-    task.done = true
-    task.err = (e as Error).message || t('home.uploadFailed')
-  }
+function onPick(e: Event) {
+  const el = e.target as HTMLInputElement
+  add(el.files)
+  el.value = ''                      // picking the same file again must still fire
 }
-
-async function pollUntilDone(u: Uploaded) {
-  for (let i = 0; i < 60; i++) {
-    await new Promise(r => setTimeout(r, 3000))
-    try {
-      const r = await fetch(`/api/videos/${u.name}`, {
-        headers: { Authorization: `Bearer ${getToken()}`, ...langHeader() },
-      })
-      if (!r.ok) return
-      const j = await r.json()
-      if (j.status !== 'processing') {
-        const idx = results.value.findIndex(x => x.name === u.name)
-        if (idx >= 0) results.value[idx] = { ...results.value[idx], ...j }
-        if (j.status === 'banned') toast(t('home.rejected', u.orig), false)
-        return
-      }
-    } catch { return }
-  }
-}
-
-async function pick(files: FileList | null | undefined) {
-  if (!files?.length) return
-  const c = state.conf
-  const needLogin = c ? (c.must_login || !c.allow_guest) : true
-  if (needLogin && !getToken()) { toast(t('home.loginFirst'), false); return }
-  const max = c?.max_upload_files || 5
-  const list = [...files].slice(0, max)
-  if (files.length > max) toast(t('home.maxFiles', max), false)
-  for (const f of list) {
-    const task: UpTask = {
-      file: f, progress: 0, done: false, err: '',
-      resumed: 0, resumable: f.size >= RESUMABLE_FROM,
-    }
-    tasks.value.push(task)
-    await uploadOne(task)
-  }
-  if (results.value.length) toast(t('home.allDone'))
-}
-
-const onDrop = (e: DragEvent) => { dragOver.value = false; pick(e.dataTransfer?.files) }
-
-const copy = async (u: Uploaded) => {
-  await navigator.clipboard.writeText(linkFor(u, activeTab.value))
-  toast(t('c.copied'))
-}
-const copyAll = async () => {
-  await navigator.clipboard.writeText(results.value.map(u => linkFor(u, activeTab.value)).join('\n'))
-  toast(t('c.copied'))
-}
+const onDrop = (e: DragEvent) => { dragOver.value = false; add(e.dataTransfer?.files) }
+const percent = (sent: number, total: number) => Math.floor((sent / Math.max(1, total)) * 100)
 </script>
 
 <template>
-  <div class="fade-up">
-    <section class="hero">
+  <div class="home" :class="{ solo: !state.me }">
+    <section>
       <h1>{{ t('home.title') }}</h1>
-      <p>{{ state.conf?.description || t('home.fallbackDesc') }}</p>
-      <p class="muted" style="font-size:.82rem" v-if="state.conf?.tips" v-html="state.conf.tips" />
+      <p class="lead">{{ state.conf?.description || t('home.fallbackDesc') }}</p>
+
+      <RouterLink v-if="needsLogin" to="/login" class="drop">
+        <span class="drop-in"><Icon name="lock" :size="28" /><b>{{ t('home.signInFirst') }}</b><span class="muted">{{ t('home.signInHint') }}</span><span class="btn primary go">{{ t('nav.login') }}</span></span>
+        <StreamLines />
+      </RouterLink>
+      <button v-else type="button" class="drop" :class="{ over: dragOver }" @click="fileInput?.click()"
+              @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="onDrop">
+        <span class="drop-in">
+          <Icon name="upload" :size="28" />
+          <b>{{ dragOver ? t('home.release') : t('home.drop') }}</b>
+          <span class="muted">{{ t('home.limits', state.conf?.max_size_mb ?? 500, state.conf?.max_upload_files ?? 5) }}</span>
+        </span>
+        <StreamLines :flowing="dragOver || uploading" />
+      </button>
+      <input ref="fileInput" type="file" :accept="accept" multiple hidden @change="onPick" />
+      <p v-if="state.conf?.tips" class="hint site-html tips" v-html="state.conf.tips" />
     </section>
 
-    <div
-      class="dropzone"
-      :class="{ over: dragOver }"
-      @click="fileInput?.click()"
-      @dragover.prevent="dragOver = true"
-      @dragleave="dragOver = false"
-      @drop.prevent="onDrop"
-    >
-      <b>{{ t('home.drop') }}</b> {{ t('home.dropRest') }}
-      <div class="muted" style="margin-top:.5rem;color:var(--muted)">
-        {{ t('home.limits', state.conf?.max_size_mb ?? 500, state.conf?.max_upload_files ?? 5) }}
-        <template v-if="state.conf?.must_login"> · {{ t('home.needLogin') }}</template>
-      </div>
-      <input ref="fileInput" type="file" :accept="accept" multiple hidden @change="e => pick((e.target as HTMLInputElement).files)" />
-    </div>
+    <aside v-if="state.me">
+      <h2>{{ t('home.uploadAs') }}</h2>
+      <VisPicker v-model="visibility" class="pick" />
+    </aside>
 
-    <div v-if="state.me" class="glass-card vis-picker">
-      <span class="vis-label">{{ t('home.uploadAs') }}</span>
-      <label class="vis-opt" :class="{ on: visibility === 'public' }">
-        <input type="radio" value="public" v-model="visibility" />
-        <b>{{ t('vis.public') }}</b><small>{{ t('vis.publicHint') }}</small>
-      </label>
-      <label class="vis-opt" :class="{ on: visibility === 'private' }">
-        <input type="radio" value="private" v-model="visibility" />
-        <b>{{ t('vis.private') }}</b><small>{{ t('vis.privateHint') }}</small>
-      </label>
-      <label class="vis-opt" :class="{ on: visibility === 'protected' }">
-        <input type="radio" value="protected" v-model="visibility" />
-        <b>{{ t('vis.protected') }}</b><small>{{ t('vis.protectedHint') }}</small>
-      </label>
-    </div>
+    <section v-if="tasks.length" class="wide panel">
+      <div class="panel-head head">
+        <h2>{{ uploading ? t('home.uploading') : t('home.uploaded', results.length) }}</h2>
+        <span class="grow" />
+        <button v-if="!uploading" class="btn quiet sm" @click="clearFinished">{{ t('c.clear') }}</button>
+      </div>
+      <ul class="list">
+        <li v-for="task in tasks" :key="task.id" class="task">
+          <span class="clip"><b>{{ task.file.name }}</b></span>
+          <span class="muted small num">
+            {{ fmtSize(task.file.size) }}<template v-if="task.resumed"> · {{ t('home.resumedFrom', fmtSize(task.resumed)) }}</template>
+          </span>
+          <span class="state num" :class="{ bad: task.err }">
+            <template v-if="task.err">{{ task.err }}</template>
+            <Icon v-else-if="task.done" name="check" />
+            <template v-else>{{ percent(task.sent, task.file.size) }}%</template>
+          </span>
+          <button v-if="!task.done" class="btn quiet icon" :title="t('c.cancel')" :aria-label="t('c.cancel')" @click="cancel(task)"><Icon name="close" :size="16" /></button>
+          <span v-if="!task.done" class="bar"><i :style="{ scale: `${task.sent / Math.max(1, task.file.size)} 1` }" /></span>
+        </li>
+      </ul>
+    </section>
 
-    <div v-if="tasks.length" class="glass-card" style="padding:.8rem 1.2rem;margin-top:1rem">
-      <div v-for="task in tasks" :key="task.file.name + task.file.size" class="up-item">
-        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-          {{ task.file.name }}
-          <span v-if="task.resumable" class="pill scope-pill" :title="t('home.resumableHint')">⇄</span>
-        </span>
-        <span class="muted2">
-          {{ fmtSize(task.file.size) }}
-          <template v-if="task.resumed"> · {{ t('home.resumedFrom', fmtSize(task.resumed)) }}</template>
-        </span>
-        <div class="bar"><i :style="{ width: task.progress + '%' }" /></div>
-        <b v-if="task.err" style="color:var(--red)">{{ task.err }}</b>
-        <b v-else-if="task.done" style="color:var(--green)">✓</b>
-        <b v-else>{{ task.progress }}%</b>
-      </div>
-    </div>
-
-    <div v-if="results.length" class="glass-card result-card fade-up" style="margin-top:1rem">
-      <div class="row" style="margin-bottom:.7rem">
-        <h3 style="margin:0">✅ {{ t('home.uploaded', results.length) }}</h3>
-        <span class="grow"></span>
-        <button class="btn ghost sm" @click="copyAll">{{ t('c.copyAll') }}</button>
-        <button class="btn ghost sm" @click="results = []; tasks = []">{{ t('c.clear') }}</button>
-      </div>
-      <div class="link-tabs">
-        <button v-for="tab in tabs" :key="tab.key" class="link-tab" :class="{ on: activeTab === tab.key }" @click="activeTab = tab.key">{{ t(tab.label) }}</button>
-      </div>
-      <div v-for="u in results" :key="u.name" class="row" style="padding:.5rem 0;border-bottom:1px solid rgba(255,255,255,.05)">
-        <div class="link-out grow" style="margin:0">{{ linkFor(u, activeTab) }}
-          <span v-if="u.status === 'processing'" class="pill processing">{{ t('home.processing') }}</span>
+    <section v-if="results.length" class="wide panel">
+      <div v-if="linkable.length" class="formats">
+        <div class="strip">
+          <button v-for="f in LINK_FORMATS" :key="f.key" :class="{ on: format === f.key }" @click="format = f.key">{{ t(f.label) }}</button>
         </div>
-        <button class="btn sm" @click="copy(u)">{{ t('c.copy') }}</button>
-        <a class="btn ghost sm" :href="u.player" target="_blank">{{ t('c.open') }}</a>
+        <button v-if="linkable.length > 1" class="btn sm" @click="copyText(linkable.map(u => linkFor(u, format)).join('\n'))">
+          <Icon name="copy" :size="15" />{{ t('c.copyAll') }}
+        </button>
       </div>
-    </div>
+      <ul class="list">
+        <li v-for="u in results" :key="u.name" class="result">
+          <VideoThumb :src="u.status === 'processing' ? undefined : u.thumb" :kind="u.kind" />
+          <div class="grow">
+            <div class="row"><b class="clip">{{ u.orig || u.name }}</b><StatusTag v-if="u.status !== 'ok'" :status="u.status" /></div>
+            <p v-if="u.visibility === 'protected' && !state.me" class="hint">{{ t('home.guestProtected') }}</p>
+            <p v-else-if="u.visibility === 'protected'" class="hint">{{ t('sl.intro') }}</p>
+            <code v-else class="mono link">{{ linkFor(u, format) }}</code>
+          </div>
+          <div v-if="u.visibility !== 'protected'" class="ops">
+            <button class="btn primary sm" @click="copyText(linkFor(u, format))"><Icon name="copy" :size="15" />{{ t('c.copy') }}</button>
+            <a class="btn quiet icon" :href="u.player" target="_blank" :title="t('c.open')" :aria-label="t('c.open')"><Icon name="open" :size="16" /></a>
+          </div>
+          <ShareLinks v-else-if="state.me" class="full" :name="u.name" bare />
+        </li>
+      </ul>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.vis-picker {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  gap: .6rem;
-  padding: .8rem 1rem;
-  margin-top: 1rem;
+.home { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 28px 40px; }
+.home.solo { grid-template-columns: minmax(0, 1fr); }
+.home h1 { font-size: 34px; font-weight: 740; font-stretch: 114%; line-height: 1.2; }
+.lead { max-width: 60ch; margin: 8px 0 24px; color: var(--ink-2); }
+.wide { grid-column: 1 / -1; }
+aside h2 { margin-bottom: 12px; }
+.pick { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 901px) { aside { padding-top: 97px; } }
+
+.drop {
+  position: relative; display: flex; flex-direction: column; justify-content: space-between; width: 100%; min-height: 336px;
+  padding: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface);
+  color: var(--ink); text-decoration: none; transition: border-color .15s, background .15s;
 }
-.vis-label { align-self: center; font-size: .85rem; color: var(--muted); }
-.vis-opt {
-  flex: 1 1 220px;
-  display: flex;
-  flex-direction: column;
-  gap: .15rem;
-  padding: .55rem .8rem;
-  border: 1px solid var(--glass-border);
-  border-radius: 10px;
-  cursor: pointer;
-  transition: border-color .18s, background .18s;
+.drop:hover { border-color: var(--accent); }
+.drop:hover .drop-in > svg { color: var(--accent); }
+.drop.over { border-color: var(--signal); background: color-mix(in srgb, var(--signal) 5%, var(--surface)); }
+.drop > * { pointer-events: none; }
+.drop-in { display: grid; justify-items: center; gap: 6px; padding: 72px 24px 16px; text-align: center; }
+.drop-in > svg { margin-bottom: 8px; color: var(--ink-2); transition: color .15s; }
+.drop-in b { font-size: 20px; font-weight: 650; }
+.go { margin-top: 14px; }
+.tips { margin-top: 12px; }
+
+.head { margin: 0; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.task { display: grid; grid-template-columns: minmax(0, 1fr) auto auto 34px; align-items: center; gap: 4px 14px; min-height: 58px; }
+.task b { font-weight: 550; }
+.state { min-width: 44px; text-align: right; color: var(--ok); font-weight: 600; font-size: 14px; }
+.state svg { margin-left: auto; }
+.state:not(.bad):has(~ .bar) { color: var(--ink); }
+.state.bad { grid-column: 3 / -1; color: var(--bad); }
+.bar { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: var(--sunken); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--signal); transform-origin: left; transition: scale .25s; }
+
+.formats { display: flex; align-items: center; gap: 12px; padding: 6px 20px 0 8px; border-bottom: 1px solid var(--line); }
+.formats .strip { flex: 1; border: 0; }
+.formats .btn { flex: none; margin-bottom: 6px; }
+.result { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.result .thumb { width: 104px; flex: none; }
+.result .row { flex-wrap: nowrap; }
+.link { display: block; margin-top: 3px; color: var(--ink-2); }
+.full { flex-basis: 100%; }
+
+@media (max-width: 900px) {
+  .home { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .home h1 { font-size: 27px; }
+  .drop { min-height: 260px; }
+  .drop-in { padding-top: 44px; }
 }
-.vis-opt.on { border-color: var(--accent, #7c5cff); background: rgba(124, 92, 255, .1); }
-.vis-opt input { display: none; }
-.vis-opt b { font-size: .9rem; }
-.vis-opt small { color: var(--muted); font-size: .74rem; line-height: 1.35; }
+@media (max-width: 560px) {
+  .task { grid-template-columns: minmax(0, 1fr) auto 34px; }
+  .task > .small { display: none; }
+  .state.bad { grid-column: 1 / -1; text-align: left; }
+  .result .thumb { width: 72px; }
+  .result .grow { flex: 1 1 60%; }
+  .result .ops { width: 100%; justify-content: flex-start; }
+}
 </style>

@@ -12,23 +12,23 @@ import { issueCaptcha, verifyCaptcha } from './captcha.js'
 import {
   ipBlockReason, quotaReason, logUpload, locateIp, storageReason, diskReason, diskInfo,
 } from './security.js'
-import { acceptUpload, findFile, thumbPath } from './upload.js'
+import { acceptUpload } from './upload.js'
+import { binVideo, restoreVideo, purgeVideo, banVideo, unbanVideo } from './lifecycle.js'
 import {
   createUpload, getUpload, appendChunk, finishUpload, abortUpload, CHUNK_SIZE,
 } from './resumable.js'
 import { hasFfmpeg } from './media.js'
-import { send, readJson, clientIp, today, newToken, nowIso } from './util.js'
+import { send, readJson, clientIp, today, newToken, nowIso, asVisibility } from './util.js'
 import { t, lang, AppError } from './i18n.js'
 import { EVENTS, checkTarget, deliverTest, emit } from './webhooks.js'
 import { listBackups, backupPath, removeBackup, runBackup, backupStatus } from './backup.js'
-import { createShare, sharesFor, getShare, revokeShare, dropSharesFor, shareOut } from './shares.js'
+import { createShare, sharesFor, getShare, revokeShare, shareOut, mintGrant } from './shares.js'
 import {
-  listTags, ensureTag, tagsOf, tagVideo, untagVideo, deleteTag, renameTag, dropTagsFor,
+  listTags, ensureTag, tagsOf, tagVideo, untagVideo, deleteTag, renameTag,
   collectionsOf, getCollection, createCollection, updateCollection, deleteCollection,
-  addToCollection, removeFromCollection, reorderCollection, collectionItems,
-  dropCollectionRefs, collectionOut,
+  addToCollection, removeFromCollection, reorderCollection, collectionItems, collectionOut,
 } from './organize.js'
-import { unlinkSync, statSync, createReadStream } from 'node:fs'
+import { statSync, createReadStream } from 'node:fs'
 
 const tokenOf = req => (req.headers.authorization || '').replace(/^Bearer\s+/i, '')
 const page = (url, def = 20, max = 100) => {
@@ -49,9 +49,11 @@ const publicVideoOut = v => ({
 /** Owner/admin view — adds the operational fields. */
 const videoOut = v => ({
   ...publicVideoOut(v),
+  // Whoever may list a protected file may see its thumbnail; the plain URL refuses.
+  ...(v.visibility === 'protected' ? { thumb: `/t/${v.name}?k=${mintGrant(v.name)}` } : {}),
   visibility: v.visibility || 'public',
   tags: tagsOf(v.name),
-  mod_score: v.mod_score, username: v.username, ip: v.ip, ip_region: v.ip_region,
+  held: !!v.held, mod_score: v.mod_score, username: v.username, ip: v.ip, ip_region: v.ip_region,
 })
 
 /** Number of accounts that can still reach the admin panel. */
@@ -59,12 +61,14 @@ const activeAdmins = () =>
   q.get("SELECT COUNT(*) c FROM users WHERE role='admin' AND status='active'").c
 
 /**
- * public    — listed in the gallery, direct link works
- * private   — unlisted, direct link still works (an obscure URL, not a lock)
- * protected — every direct URL refused; reachable only via a share link
+ * Why this caller may not upload, as `fail()` arguments — or null when they may.
+ * Scopes belong to API keys, so they are only asked about once there is somebody
+ * to hold one: checking them first refused every guest, whatever the settings said.
  */
-const VISIBILITIES = ['public', 'private', 'protected']
-const asVisibility = v => (VISIBILITIES.includes(v) ? v : null)
+const uploadDenied = user => {
+  if (!user) return conf('must_login') || !conf('allow_guest') ? [401, 'up.loginRequired'] : null
+  return hasScope(user, 'upload') ? null : [403, 'key.scopeMissing']
+}
 
 /** One file does not need dozens of live links; a runaway loop should not make them. */
 const MAX_SHARES_PER_VIDEO = 50
@@ -208,9 +212,8 @@ export async function handleApi(req, res, path, url) {
 
   // ---------- upload ----------
   if (path === '/api/videos' && req.method === 'POST') {
-    if (conf('must_login') && !user) return fail(401, 'up.loginRequired')
-    if (!hasScope(user, 'upload')) return fail(403, 'key.scopeMissing')
-    if (!conf('must_login') && !conf('allow_guest') && !user) return fail(401, 'up.loginRequired')
+    const denied = uploadDenied(user)
+    if (denied) return fail(...denied)
     const blocked = ipBlockReason(ip)
     if (blocked) { logUpload({ ip, user, status: 'rejected', msg: blocked }); return fail(403, blocked) }
     const over = quotaReason(ip, user)
@@ -226,9 +229,8 @@ export async function handleApi(req, res, path, url) {
 
   // ---------- resumable uploads ----------
   if (path === '/api/uploads' || path.startsWith('/api/uploads/')) {
-    if (conf('must_login') && !user) return fail(401, 'up.loginRequired')
-    if (!conf('must_login') && !conf('allow_guest') && !user) return fail(401, 'up.loginRequired')
-    if (!hasScope(user, 'upload')) return fail(403, 'key.scopeMissing')
+    const denied = uploadDenied(user)
+    if (denied) return fail(...denied)
 
     if (path === '/api/uploads' && req.method === 'POST') {
       const blocked = ipBlockReason(ip)
@@ -323,17 +325,12 @@ export async function handleApi(req, res, path, url) {
       if (!v || (v.user_id !== user.id && !isAdmin(user))) { skipped.push(name); continue }
       switch (action) {
         case 'delete':
-          q.run("UPDATE videos SET status='recycled' WHERE name=?", name); break
+          binVideo(v); break
         case 'restore':
-          q.run("UPDATE videos SET status='ok' WHERE name=?", name); break
-        case 'force': {
-          const f = findFile(v); if (f) try { unlinkSync(f) } catch {}
-          try { unlinkSync(thumbPath(name)) } catch {}
-          q.run('DELETE FROM videos WHERE name=?', name)
-          dropSharesFor(name); dropTagsFor(name); dropCollectionRefs(name)
-          emit('video.deleted', { name, orig: v.orig, size: v.size, username: v.username, by: user.username })
+          if (!restoreVideo(v)) { skipped.push(name); continue }
           break
-        }
+        case 'force':
+          purgeVideo(v, user); break
         case 'visibility':
           q.run('UPDATE videos SET visibility=? WHERE name=?', vis, name); break
         case 'tag':
@@ -373,26 +370,22 @@ export async function handleApi(req, res, path, url) {
     }
     if (req.method === 'DELETE' && !action) {           // soft delete → recycle bin
       if (!canWrite) return fail(403, mayManage ? 'key.scopeMissing' : 'auth.forbidden')
-      q.run("UPDATE videos SET status='recycled' WHERE name=?", name)
+      binVideo(v)
       return send(res, 200, { ok: true })
     }
     if (req.method === 'POST' && action === 'restore') {
       if (!canWrite) return fail(403, mayManage ? 'key.scopeMissing' : 'auth.forbidden')
-      q.run("UPDATE videos SET status='ok' WHERE name=?", name)
-      return send(res, 200, { ok: true })
+      const status = restoreVideo(v)
+      return status ? send(res, 200, { ok: true, status }) : fail(409, 'bin.notInBin')
     }
     if (req.method === 'DELETE' && action === 'force') { // permanent
       if (!canWrite) return fail(403, mayManage ? 'key.scopeMissing' : 'auth.forbidden')
-      const f = findFile(v); if (f) try { unlinkSync(f) } catch {}
-      try { unlinkSync(thumbPath(name)) } catch {}
-      q.run('DELETE FROM videos WHERE name=?', name)
-      dropSharesFor(name); dropTagsFor(name); dropCollectionRefs(name)
-      emit('video.deleted', { name, orig: v.orig, size: v.size, username: v.username, by: user.username })
+      purgeVideo(v, user)
       return send(res, 200, { ok: true })
     }
     if (req.method === 'POST' && (action === 'ban' || action === 'unban')) {
       if (!isAdminSession(user)) return fail(403, 'auth.forbidden')
-      q.run('UPDATE videos SET status=? WHERE name=?', action === 'ban' ? 'banned' : 'ok', name)
+      action === 'ban' ? banVideo(v) : unbanVideo(v)
       return send(res, 200, { ok: true })
     }
 
@@ -567,18 +560,11 @@ export async function handleApi(req, res, path, url) {
     if (!hasScope(user, 'manage')) return fail(403, 'key.scopeMissing')
     const showAll = isAdmin(user) && url.searchParams.get('all') === '1'
     const rows = showAll
-      ? q.all("SELECT name, stored FROM videos WHERE status = 'recycled'")
-      : q.all("SELECT name, stored FROM videos WHERE status = 'recycled' AND user_id = ?", user.id)
-    let purged = 0, freed = 0
-    for (const v of rows) {
-      const f = findFile(v)
-      if (f) { try { freed += statSync(f).size } catch {} try { unlinkSync(f) } catch {} }
-      try { unlinkSync(thumbPath(v.name)) } catch {}
-      q.run('DELETE FROM videos WHERE name=?', v.name)
-      dropSharesFor(v.name); dropTagsFor(v.name); dropCollectionRefs(v.name)
-      purged++
-    }
-    return send(res, 200, { ok: true, purged, freed })
+      ? q.all("SELECT * FROM videos WHERE status = 'recycled'")
+      : q.all("SELECT * FROM videos WHERE status = 'recycled' AND user_id = ?", user.id)
+    let freed = 0
+    for (const v of rows) freed += purgeVideo(v, user, { announce: false })
+    return send(res, 200, { ok: true, purged: rows.length, freed })
   }
 
   // ---------- API keys ----------

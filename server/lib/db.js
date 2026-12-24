@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   exp     INTEGER NOT NULL,
   born    INTEGER NOT NULL DEFAULT 0,   -- first issued; caps how long sliding can extend
-  seen    INTEGER NOT NULL DEFAULT 0    -- last activity
+  seen    INTEGER NOT NULL DEFAULT 0,   -- last activity
+  remember INTEGER NOT NULL DEFAULT 0   -- 1 = "keep me signed in" window
 );
 CREATE TABLE IF NOT EXISTS api_keys (
   key     TEXT PRIMARY KEY,
@@ -150,6 +151,7 @@ CREATE TABLE IF NOT EXISTS videos (
   duration  REAL    NOT NULL DEFAULT 0,
   thumb     TEXT NOT NULL DEFAULT '',
   status    TEXT NOT NULL DEFAULT 'ok',        -- processing | ok | banned | recycled
+  held      INTEGER NOT NULL DEFAULT 0,        -- 1 = was quarantined when it was binned
   visibility TEXT NOT NULL DEFAULT 'public',   -- public = listed in the gallery
                                                -- private = unlisted; the link still plays
   mod_score REAL    NOT NULL DEFAULT -1,       -- moderation skin-ratio 0..1, -1 = unchecked
@@ -204,6 +206,8 @@ for (const [table, column, decl] of [
   ['users', 'default_visibility', "TEXT NOT NULL DEFAULT 'public'"],
   ['sessions', 'born', 'INTEGER NOT NULL DEFAULT 0'],
   ['sessions', 'seen', 'INTEGER NOT NULL DEFAULT 0'],
+  ['sessions', 'remember', 'INTEGER NOT NULL DEFAULT 0'],
+  ['videos', 'held', 'INTEGER NOT NULL DEFAULT 0'],
   ['api_keys', 'scopes', "TEXT NOT NULL DEFAULT 'read,upload,manage'"],
   ['api_keys', 'expires', 'INTEGER NOT NULL DEFAULT 0'],
   ['api_keys', 'last_used', 'INTEGER NOT NULL DEFAULT 0'],

@@ -11,7 +11,7 @@ export const DEFAULTS = {
   description: '自托管商业级视频床：流式上传、秒播、鉴黄审核、水印转码。',
   notice_status: 0,
   notice: '',
-  tips: '单文件 ≤ 500MB，支持常见视频格式',
+  tips: '',
   domain: '',                       // public origin used in copied links; empty = request origin
   custom_head: '',                  // 自定义代码 (<head> injection, player + portal)
   footer_code: '',                  // 统计脚本等, injected before </body>

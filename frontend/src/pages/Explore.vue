@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { fmtDur, fmtSize, type VideoItem } from '../api'
-import { langHeader, locale, t } from '../i18n'
+import { api, fmtSize, type VideoItem } from '../api'
+import AppPager from '../components/AppPager.vue'
+import Icon from '../components/Icon.vue'
+import VideoThumb from '../components/VideoThumb.vue'
+import { locale, t } from '../i18n'
 
+const SIZE = 24
 const videos = ref<VideoItem[]>([])
+const total = ref(0)
 const loading = ref(true)
 const errKey = ref('')
 const q = ref('')
-const pageNum = ref(1)
-const total = ref(0)
-const size = 24
+const page = ref(1)
 /** Newest first by default; "most viewed" is the other one visitors reach for. */
 const sort = ref('uploaded')
 
@@ -17,8 +20,7 @@ async function load() {
   loading.value = true
   errKey.value = ''
   try {
-    const res = await fetch(`/api/public/videos?page=${pageNum.value}&size=${size}&q=${encodeURIComponent(q.value)}&sort=${sort.value}&order=desc`,
-      { headers: langHeader() })
+    const res = await api(`/api/public/videos?page=${page.value}&size=${SIZE}&q=${encodeURIComponent(q.value)}&sort=${sort.value}&order=desc`)
     // Without this the 403 body fell through to `j.items || []` and the page
     // claimed "nothing here yet" when the gallery was simply switched off.
     if (!res.ok) { errKey.value = 'exp.closed'; videos.value = []; total.value = 0; return }
@@ -28,53 +30,48 @@ async function load() {
   } catch { errKey.value = 'st.loadFailed' } finally { loading.value = false }
 }
 
+const restart = () => { page.value === 1 ? load() : (page.value = 1) }
 let debounce: number | undefined
-watch(q, () => { clearTimeout(debounce); debounce = window.setTimeout(() => { pageNum.value = 1; load() }, 350) })
-watch(sort, () => { pageNum.value = 1; load() })
-watch(pageNum, load)
+watch(q, () => { clearTimeout(debounce); debounce = window.setTimeout(restart, 300) })
+watch(sort, restart)
+watch(page, load)
 watch(locale, load)          // server-side messages depend on the language
 onMounted(load)
-
-const pages = () => Math.max(1, Math.ceil(total.value / size))
 </script>
 
 <template>
-  <div class="fade-up">
-    <div class="row" style="margin:.5rem 0 1.4rem">
-      <h1 style="margin:0">{{ t('exp.title') }}</h1>
-      <span class="grow"></span>
-      <input v-model="q" :placeholder="t('exp.searchPlaceholder')" style="background:rgba(0,0,0,.28);border:1px solid var(--glass-border);color:var(--text);border-radius:10px;padding:.5rem .8rem;outline:none" />
-      <select v-model="sort" :title="t('sort.label')"
-              style="background:rgba(0,0,0,.28);border:1px solid var(--glass-border);color:var(--text);border-radius:10px;padding:.5rem .6rem;outline:none;font-size:.84rem">
-        <option value="uploaded">{{ t('sort.uploaded') }}</option>
-        <option value="views">{{ t('sort.views') }}</option>
-        <option value="size">{{ t('sort.size') }}</option>
-        <option value="duration">{{ t('sort.duration') }}</option>
-      </select>
-    </div>
-
-    <p v-if="loading" class="muted">{{ t('c.loading') }}</p>
-    <p v-else-if="errKey" class="muted">{{ t(errKey) }}</p>
-    <p v-else-if="videos.length === 0" class="muted">{{ t('exp.empty') }}</p>
-
-    <div class="gallery">
-      <a v-for="v in videos" :key="v.name" class="glass-card vcard" :href="v.player" target="_blank">
-        <div class="thumb">
-          <img v-if="v.thumb" :src="v.thumb" loading="lazy" style="width:100%;height:100%;object-fit:cover" @error="($event.target as HTMLImageElement).style.display = 'none'" />
-          <div class="play-badge">▶</div>
-          <span v-if="v.duration" style="position:absolute;right:6px;bottom:6px;background:#000a;padding:1px 6px;border-radius:6px;font-size:.7rem">{{ fmtDur(v.duration) }}</span>
-        </div>
-        <div class="vinfo">
-          <b>{{ v.orig || v.name }}</b>
-          <small>{{ fmtSize(v.size) }} · {{ t('c.views', v.views) }} · {{ v.uploaded.slice(0, 10) }}</small>
-        </div>
-      </a>
-    </div>
-
-    <div v-if="pages() > 1" class="pager">
-      <button class="btn ghost sm" :disabled="pageNum <= 1" @click="pageNum--">{{ t('c.prev') }}</button>
-      <span>{{ pageNum }} / {{ pages() }}</span>
-      <button class="btn ghost sm" :disabled="pageNum >= pages()" @click="pageNum++">{{ t('c.next') }}</button>
-    </div>
+  <div class="page-head">
+    <h1>{{ t('exp.title') }}</h1>
+    <span class="grow" />
+    <label class="search"><Icon name="search" :size="16" /><input v-model="q" class="input" type="search" :placeholder="t('exp.searchPlaceholder')" :aria-label="t('c.search')" /></label>
+    <select v-model="sort" class="select auto" :aria-label="t('sort.label')">
+      <option v-for="s in ['uploaded', 'views', 'size', 'duration']" :key="s" :value="s">{{ t('sort.' + s) }}</option>
+    </select>
   </div>
+
+  <div v-if="errKey || (!loading && !videos.length)" class="empty">
+    <Icon name="film" :size="34" />
+    <p>{{ errKey ? t(errKey) : q ? t('exp.noMatch', q) : t('exp.empty') }}</p>
+    <RouterLink v-if="!errKey && !q" class="btn" to="/">{{ t('exp.uploadFirst') }}</RouterLink>
+  </div>
+
+  <div class="gallery" :aria-busy="loading">
+    <a v-for="v in videos" :key="v.name" class="clip-card" :href="v.player" target="_blank">
+      <VideoThumb :src="v.thumb" :duration="v.duration" :kind="v.kind" />
+      <span>
+        <b class="clip">{{ v.orig || v.name }}</b>
+        <span class="muted small num">{{ t('c.views', v.views) }} · {{ fmtSize(v.size) }} · <span class="nb">{{ v.uploaded.slice(0, 10) }}</span></span>
+      </span>
+    </a>
+  </div>
+  <AppPager v-model="page" :total="total" :size="SIZE" />
 </template>
+
+<style scoped>
+/* phone: the title takes its own line, search and sort share the next */
+@media (max-width: 560px) {
+  h1 { flex: 1 0 100%; }
+  .grow { display: none; }
+  .search { flex-basis: 150px; max-width: none; }
+}
+</style>

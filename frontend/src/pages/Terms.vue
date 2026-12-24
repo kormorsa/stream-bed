@@ -8,29 +8,21 @@ import { ensureSite, state } from '../api'
 import { t } from '../i18n'
 
 const body = computed(() => String(state.conf?.terms || '').trim())
-
 onMounted(ensureSite)
 </script>
 
 <template>
-  <div class="fade-up">
-    <h1 style="margin:.5rem 0 1.4rem">{{ t('terms.title') }}</h1>
-    <div v-if="body" class="glass-card terms-body" v-html="body" />
+  <article class="terms">
+    <h1>{{ t('terms.title') }}</h1>
+    <div v-if="body" class="site-html" v-html="body" />
     <p v-else class="muted">{{ t('terms.empty') }}</p>
-  </div>
+  </article>
 </template>
 
 <style scoped>
-.terms-body {
-  padding: 1.4rem 1.6rem;
-  line-height: 1.75;
-  font-size: .92rem;
-}
-.terms-body :deep(h2),
-.terms-body :deep(h3) { margin: 1.2rem 0 .5rem; font-size: 1rem; }
-.terms-body :deep(p) { margin: .6rem 0; }
-.terms-body :deep(ul),
-.terms-body :deep(ol) { margin: .6rem 0; padding-left: 1.4rem; }
-.terms-body :deep(li) { margin: .25rem 0; }
-.terms-body :deep(a) { color: var(--accent, #7c5cff); }
+.terms { max-width: 68ch; margin: 0 auto; line-height: 1.75; }
+.terms h1 { margin-bottom: 20px; }
+.terms :deep(:is(h2, h3)) { margin: 28px 0 8px; }
+.terms :deep(p) { margin: 12px 0; }
+.terms :deep(:is(ul, ol)) { padding-left: 22px; }
 </style>

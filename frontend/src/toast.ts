@@ -10,5 +10,6 @@ export function toast(text: string, ok = true): void {
   toastOk.value = ok
   toastVisible.value = true
   clearTimeout(timer)
-  timer = window.setTimeout(() => (toastVisible.value = false), 2200)
+  // An error is something to read, not just notice.
+  timer = window.setTimeout(() => (toastVisible.value = false), ok ? 2200 : 4500)
 }

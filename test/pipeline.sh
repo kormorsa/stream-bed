@@ -136,6 +136,37 @@ ck "quarantined stream 451"     "451" "$(curl -s -o/dev/null -w '%{http_code}' "
 ck "benign clip left published" '"status":"ok"' "$(curl -s "$B/api/videos/$N" "${A[@]}")"
 set_conf '{"check_img":0}'
 
+echo "== external moderation gets a URL it can actually fetch =="
+# A stand-in audit service: records what it was sent, fetches the file the way a
+# real one would, and takes its time answering so the review window can be seen.
+cat > "$M/auditor.mjs" <<'JS'
+import http from 'node:http'
+import { writeFileSync } from 'node:fs'
+http.createServer((q, r) => {
+  let d = ''
+  q.on('data', c => d += c).on('end', async () => {
+    const got = await fetch(JSON.parse(d).url, { headers: { Range: 'bytes=0-99' } }).then(x => x.status, e => String(e))
+    writeFileSync(process.argv[2], JSON.stringify({ ...JSON.parse(d), got }))
+    setTimeout(() => r.end('{"score":0.99}'), 2500)
+  })
+}).listen(0, '127.0.0.1', function () { console.log(this.address().port) })
+JS
+node "$M/auditor.mjs" "$M/audit.json" > "$M/auditor.port" &
+AUD=$!
+for i in $(seq 1 50); do [ -s "$M/auditor.port" ] && break; sleep 0.1; done
+set_conf "{\"check_img\":2,\"check_api_url\":\"http://127.0.0.1:$(cat "$M/auditor.port")/\",\"check_action\":\"ban\",\"thumbnail\":1}"
+ffmpeg -v error -y -f lavfi -i testsrc2=size=320x180:rate=25:duration=2 -c:v libx264 -pix_fmt yuv420p "$M/ext.mp4"
+NX=$(upload ext.mp4 | sed 's/.*"name":"\([^"]*\)".*/\1/')
+for i in $(seq 1 80); do [ -s "$M/audit.json" ] && break; sleep 0.1; done
+ck "not playable while under review" "503" "$(curl -s -o/dev/null -w '%{http_code}' "$B/v/$NX")"
+ck "player page says so"             "503" "$(curl -s -o/dev/null -w '%{http_code}' "$B/p/$NX")"
+ck "URL sent is absolute"            '"url":"http://127.0.0.1:' "$(cat "$M/audit.json")"
+ck "and signed"                      "/v/$NX?k=" "$(cat "$M/audit.json")"
+ck "the service could fetch it"      '"got":206' "$(cat "$M/audit.json")"
+ck "its verdict is applied"          "banned" "$(wait_done "$NX")"
+kill $AUD
+set_conf '{"check_img":0,"check_api_url":""}'
+
 echo "== faststart (index moved to the front) =="
 set_conf '{"faststart":1,"convert_to":"","compress":0,"watermark":0,"max_width":0}'
 ffmpeg -v error -y -f lavfi -i testsrc2=size=640x360:rate=25:duration=5 -c:v libx264 -pix_fmt yuv420p "$M/slow.mp4"

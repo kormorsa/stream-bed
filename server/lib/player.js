@@ -4,116 +4,169 @@
  *
  * The same page backs both `/p/<name>` (ordinary videos) and `/s/<token>`
  * (share links). A share passes a signed `grant`, which is appended to the
- * media and poster URLs so /v/ and /t/ will serve a `protected` video; without
- * one the markup is byte-for-byte what it always was.
+ * media and poster URLs so /v/ and /t/ will serve a `protected` video.
+ *
+ * Colours mirror frontend/src/style.css; the two are separate because these
+ * pages must render without the SPA. Inside someone else's <iframe> the chrome
+ * drops away and only the player is left.
  */
 import { conf } from './config.js'
 import { esc } from './util.js'
 import { t } from './i18n.js'
 
 const CSS = `
-  :root{color-scheme:dark}
+  @font-face{font-family:Archivo;src:url(/fonts/archivo.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap;
+    unicode-range:U+0000-00FF,U+2013-2014,U+2018-201D,U+2026,U+00D7}
+  :root{color-scheme:light;--bg:#eff3f2;--surface:#fcfdfd;--line:#d3dcd9;--line2:#a9b7b4;--ink:#12201e;--ink2:#465654;--ink3:#5a6a67;
+    --accent:#0a5f56;--on:#f4fbfa;--signal:#c93d1a;--bad:#ae2d1b;--warn:#835500}
+  :root[data-theme=dark]{color-scheme:dark;--bg:#0f1615;--surface:#172120;--line:#283634;--line2:#4b5e5a;--ink:#e6edeb;--ink2:#b3c0bd;--ink3:#8d9c99;
+    --accent:#5fc9b8;--on:#06211e;--signal:#f26b45;--bad:#f08a78;--warn:#e0ae4b}
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
-    background:radial-gradient(1200px 600px at 70% -10%,#1c2540 0%,#0b0e17 55%,#07090f 100%);
-    color:#e8ecf4;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;padding:24px}
-  .wrap{width:min(1080px,100%)}
-  h1{font-size:1.05rem;font-weight:600;margin:0 0 14px;opacity:.9;word-break:break-all}
-  .stage{display:flex;justify-content:center;background:#0006;border-radius:14px;padding:12px;backdrop-filter:blur(8px)}
-  .meta{display:flex;gap:14px;margin-top:12px;font-size:.8rem;color:#8b93a7;flex-wrap:wrap}
-  .ad{margin:16px auto;text-align:center;max-width:100%}
+  body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);
+    font:400 15px/1.55 Archivo,"PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+  a{color:inherit}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .bar{padding:14px 24px;font-size:17px;font-weight:720;font-stretch:112%}
+  .bar a{display:inline-flex;align-items:center;gap:8px;text-decoration:none}
+  .bar svg{color:var(--accent)}
+  .wrap{width:min(1120px,100%);margin:0 auto;padding:4px 24px 48px;flex:1}
+  .stage{display:flex;justify-content:center;background:#070c0b;border-radius:12px;overflow:hidden}
+  .stage video,.stage img{display:block;max-width:100%;max-height:76vh}
+  .stage video{width:100%}
+  h1{margin:18px 0 4px;font-size:22px;line-height:1.35;font-weight:700;font-stretch:106%;overflow-wrap:anywhere;text-wrap:balance}
+  .meta{display:flex;flex-wrap:wrap;gap:2px 18px;font-size:14px;color:var(--ink3);font-variant-numeric:tabular-nums}
+  .meta .limit{color:var(--warn);font-weight:550}
+  .ad{margin:20px auto;text-align:center;max-width:100%}
   .ad img{max-width:100%;height:auto}
-  .ad-player{margin:10px auto 0}
-  .notice{margin:14px 0;padding:12px 16px;border:1px solid #f5c54244;border-radius:10px;background:#f5c54211;font-size:.85rem}
-  footer{margin-top:22px;font-size:.75rem;color:#5a6378;text-align:center}
-  a{color:#7ea2ff;text-decoration:none}`
+  .notice{margin:20px 0 0;padding:11px 14px;border-radius:8px;background:color-mix(in srgb,var(--warn) 11%,var(--surface));font-size:14px}
+  @media(max-width:640px){.wrap{padding:0 0 32px}.wrap>:not(.stage){margin-inline:16px}.stage{border-radius:0}.bar{padding:12px 16px}h1{font-size:19px}}
+  .framed .bar,.framed .wrap>:not(.stage){display:none}
+  .framed body{background:#070c0b}
+  .framed .wrap{padding:0;width:100%;display:flex}
+  .framed .stage{flex:1;border-radius:0;align-items:center}
+  .framed .stage video,.framed .stage img{height:100vh;max-height:100vh;object-fit:contain}`
 
-/** The unlock form, and the page shown when a link is expired or used up. */
+/** The unlock form, and the pages shown when there is nothing to play. */
 const GATE_CSS = `
-  .gate{width:min(380px,100%);margin:0 auto;background:#111726cc;border:1px solid #ffffff14;
-    border-radius:16px;padding:28px 26px;text-align:center;backdrop-filter:blur(10px)}
-  .gate .lock{font-size:2rem;line-height:1}
-  .gate h2{font-size:1rem;font-weight:600;margin:12px 0 6px}
-  .gate p{margin:0 0 18px;font-size:.83rem;color:#8b93a7}
-  .gate input{width:100%;padding:11px 13px;border-radius:10px;border:1px solid #ffffff1f;
-    background:#0b0e17;color:#e8ecf4;font-size:.95rem;outline:none}
-  .gate input:focus{border-color:#7ea2ff88}
-  .gate button{width:100%;margin-top:12px;padding:11px;border:0;border-radius:10px;cursor:pointer;
-    background:linear-gradient(135deg,#4f7cff,#7ea2ff);color:#fff;font-size:.95rem;font-weight:600}
-  .gate .err{margin:12px 0 0;color:#ff8b8b;font-size:.82rem}`
+  .wrap{display:grid;place-items:center}
+  .gate{width:min(360px,calc(100% - 32px));margin:0 auto 12vh!important}
+  .gate svg{display:block;margin-left:-4px;color:var(--ink3)}
+  .gate h1{margin:14px 0 6px}
+  .gate p{margin:0 0 18px;color:var(--ink2)}
+  .gate input{width:100%;min-height:42px;padding:0 12px;border:1px solid var(--line2);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit}
+  .gate input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+  .gate button{width:100%;min-height:42px;margin-top:10px;border:0;border-radius:8px;cursor:pointer;background:var(--accent);color:var(--on);font:inherit;font-weight:600}
+  .gate .err{margin:0 0 12px;color:var(--bad);font-size:14px}
+  .framed .wrap{display:grid;min-height:100vh;padding:16px;background:var(--bg)}
+  .framed .wrap>.gate{display:block;margin:0 auto!important}`
+
+const COLL_CSS = `
+  .cdesc{margin:0 0 14px;color:var(--ink2);white-space:pre-wrap;max-width:75ch}
+  .ctitle{margin-top:8px}
+  .now{margin:14px 0 2px;font-weight:600;overflow-wrap:anywhere}
+  .cempty{margin:72px 24px;color:#b3c0bd}
+  .cstrip{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:20px 16px;margin-top:24px}
+  .citem{display:block;text-decoration:none;font-size:14px;color:var(--ink2)}
+  .citem i{display:block;aspect-ratio:16/9;border-radius:6px;overflow:hidden;background:var(--line)}
+  .citem img{display:block;width:100%;height:100%;object-fit:cover}
+  .citem span{display:block;margin-top:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .citem:hover{color:var(--accent)}
+  .citem.on{color:var(--ink);font-weight:600}
+  .citem.on i{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--signal)}
+  /* embedded: the strip is the only way to the other items, so it stays */
+  .framed .wrap:has(.cstrip){flex:none;flex-direction:column;height:100vh}
+  .framed .wrap:has(.cstrip) .stage{min-height:0}
+  .framed .wrap:has(.cstrip) .stage>*{height:100%;max-height:100%}
+  .framed .wrap>.cstrip{display:flex;flex:none;gap:10px;margin:0;padding:10px;overflow-x:auto}
+  .framed .citem{flex:0 0 104px;min-width:0;font-size:12px;color:#b3c0bd}
+  .framed .citem span{margin-top:5px}
+  .framed .citem.on{color:#fff}
+  .framed .citem.on i{box-shadow:0 0 0 2px var(--signal)}`
+
+/** Runs before first paint: the visitor's theme, and whether this is an embed. */
+const BOOT = `<script>(function(d){var t;try{t=localStorage.getItem('vidhub_theme')}catch(e){}
+if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';d.dataset.theme=t;
+if(self!==top)d.classList.add('framed')})(document.documentElement)</script>`
+
+const MARK = `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><mask id="m"><path fill="#fff" d="M4.5 3.7v16.6a1.3 1.3 0 0 0 1.97 1.12l14-8.3a1.3 1.3 0 0 0 0-2.24l-14-8.3A1.3 1.3 0 0 0 4.5 3.7Z"/><path fill="none" stroke="#000" stroke-width="1.7" d="M2 9.6c2.6-1.7 4.6 1.6 7.2 0s4.6-1.7 7.2 0 4 1 6 0M2 15c2.6-1.7 4.6 1.6 7.2 0s4.6-1.7 7.2 0"/></mask><rect width="24" height="24" fill="currentColor" mask="url(#m)"/></svg>`
+
+const icon = d => `<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
+const LOCK = icon('M5.5 11h13v9h-13zM8 11V8a4 4 0 0 1 8 0v3')
+const BROKEN = icon('M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17ZM6 6l12 12')
+const CLOCK = icon('M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17ZM12 7.5V12l3 2')
 
 const shell = (title, head, bodyInner, extraCss = '') => `<!doctype html>
 <html lang="${head.lang}"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 ${head.meta || ''}
+${BOOT}
 <style>${CSS}${extraCss}</style>
 ${conf('custom_head')}
 </head><body>
-${bodyInner}
+<header class="bar"><a href="/">${MARK}${esc(String(conf('title')).split('·')[0].trim() || 'stream-bed')}</a></header>
+<main class="wrap">${bodyInner}</main>
 ${conf('footer_code')}
 </body></html>`
+
+const stage = (v, { k = '', autoplay = false } = {}) => v.kind === 'image'
+  ? `<img src="/v/${v.name}${k}" alt="${esc(v.orig || v.name)}">`
+  : `<video src="/v/${v.name}${k}" poster="/t/${v.name}${k}" controls ${autoplay ? 'autoplay ' : ''}playsinline></video>`
+
+const notice = () => conf('notice_status') ? `<div class="notice">${conf('notice')}</div>` : ''
+const ad = (on, html) => conf(on) ? `<div class="ad">${conf(html)}</div>` : ''
+const size = n => n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(2)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
 
 export function playerPage(v, locale = 'zh', { grant = '', share = null } = {}) {
   const L = locale
   const title = v.orig || v.name
   const k = grant ? `?k=${encodeURIComponent(grant)}` : ''
-  const src = `/v/${v.name}${k}`
-  const poster = `/t/${v.name}${k}`
-  const isImage = v.kind === 'image'
-  const adTop = conf('ad_top') ? `<div class="ad">${conf('ad_top_info')}</div>` : ''
-  const adBot = conf('ad_bot') ? `<div class="ad">${conf('ad_bot_info')}</div>` : ''
-  const adPlayer = conf('player_ad') ? `<div class="ad ad-player">${conf('player_ad_info')}</div>` : ''
-  const notice = conf('notice_status') ? `<div class="notice">${conf('notice')}</div>` : ''
-  const media = isImage
-    ? `<img src="${src}" alt="${esc(title)}" style="max-width:100%;max-height:82vh;border-radius:12px">`
-    : `<video src="${src}" poster="${poster}" controls autoplay playsinline
-        style="max-width:100%;max-height:82vh;outline:none;border-radius:12px;box-shadow:0 20px 60px #000a"></video>`
 
   // What the recipient of a share link is subject to, stated plainly rather
   // than discovered when the link stops working.
   const limits = []
-  if (share?.expires > 0) limits.push(`⏳ ${t(L, 'p.expiresOn', new Date(share.expires).toISOString().slice(0, 16).replace('T', ' '))}`)
-  if (share?.max_views > 0) limits.push(`🎟 ${t(L, 'p.viewsLeft', Math.max(0, share.max_views - share.views))}`)
+  if (share?.expires > 0) limits.push(t(L, 'p.expiresOn', new Date(share.expires).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'))
+  if (share?.max_views > 0) limits.push(t(L, 'p.viewsLeft', Math.max(0, share.max_views - share.views)))
 
   const meta = `<meta name="description" content="${esc(conf('description'))}">
 <meta name="keywords" content="${esc(conf('keywords'))}">
 <meta property="og:title" content="${esc(title)}">
-${isImage
-    ? `<meta property="og:image" content="${esc(src)}">`
-    : `<meta property="og:video" content="${esc(src)}"><meta property="og:image" content="${esc(poster)}">`}`
+${v.kind === 'image'
+    ? `<meta property="og:image" content="${esc(`/v/${v.name}${k}`)}">`
+    : `<meta property="og:video" content="${esc(`/v/${v.name}${k}`)}"><meta property="og:image" content="${esc(`/t/${v.name}${k}`)}">`}`
 
-  return shell(`${esc(title)} · ${esc(conf('title'))}`, { lang: t(L, 'p.htmlLang'), meta }, `<div class="wrap">
-  <h1>🎬 ${esc(title)}</h1>
-  ${adTop}
-  <div class="stage">${media}</div>
-  ${adPlayer}
+  return shell(`${esc(title)} · ${esc(conf('title'))}`, { lang: t(L, 'p.htmlLang'), meta }, `
+  ${ad('ad_top', 'ad_top_info')}
+  <div class="stage">${stage(v, { k, autoplay: true })}</div>
+  ${ad('player_ad', 'player_ad_info')}
+  <h1>${esc(title)}</h1>
   <div class="meta">
-    <span>👁 ${t(L, 'p.views', v.views)}</span><span>📦 ${(v.size / 1048576).toFixed(1)} MB</span>
-    ${v.width ? `<span>📐 ${v.width}×${v.height}</span>` : ''}
-    <span>🕐 ${esc((v.uploaded || '').slice(0, 10))}</span>
-    ${limits.map(s => `<span>${s}</span>`).join('')}
+    <span>${t(L, 'p.views', v.views)}</span>
+    <span>${esc((v.uploaded || '').slice(0, 10))}</span>
+    ${v.width ? `<span>${v.width}×${v.height}</span>` : ''}
+    <span>${size(v.size)}</span>
+    ${limits.map(s => `<span class="limit">${s}</span>`).join('')}
   </div>
-  ${notice}
-  ${adBot}
-  <footer>${t(L, 'p.poweredBy', `<a href="/">${esc(conf('title'))}</a>`)}</footer>
-</div>`)
+  ${notice()}
+  ${ad('ad_bot', 'ad_bot_info')}`)
 }
+
+const gate = (title, L, body, meta = '') => shell(`${title} · ${esc(conf('title'))}`,
+  { lang: t(L, 'p.htmlLang'), meta: `<meta name="robots" content="noindex">${meta}` }, body, GATE_CSS)
 
 /** Password prompt for a protected share link. */
 export function unlockPage(token, locale = 'zh', { error = '' } = {}) {
   const L = locale
-  return shell(`${t(L, 'p.locked')} · ${esc(conf('title'))}`,
-    { lang: t(L, 'p.htmlLang'), meta: '<meta name="robots" content="noindex">' },
-    `<div class="wrap"><form class="gate" method="post" action="/s/${esc(token)}">
-  <div class="lock">🔒</div>
-  <h2>${t(L, 'p.locked')}</h2>
+  return gate(t(L, 'p.locked'), L, `<form class="gate" method="post" action="/s/${esc(token)}">
+  ${LOCK}
+  <h1>${t(L, 'p.locked')}</h1>
   <p>${t(L, 'p.lockedHint')}</p>
-  <input type="password" name="password" autofocus autocomplete="off"
+  ${error ? `<p class="err" role="alert">${t(L, error)}</p>` : ''}
+  <input type="password" name="password" autofocus autocomplete="off" aria-label="${t(L, 'p.passwordPlaceholder')}"
          placeholder="${t(L, 'p.passwordPlaceholder')}" maxlength="200">
   <button type="submit">${t(L, 'p.unlock')}</button>
-  ${error ? `<p class="err">${t(L, error)}</p>` : ''}
-</form></div>`, GATE_CSS)
+</form>`)
 }
 
 /**
@@ -124,19 +177,12 @@ export function unlockPage(token, locale = 'zh', { error = '' } = {}) {
 export function collectionPage(c, items, locale = 'zh', active = 0) {
   const L = locale
   const cur = items[active] || items[0]
-  const notice = conf('notice_status') ? `<div class="notice">${conf('notice')}</div>` : ''
-  const media = !cur
-    ? `<p class="cempty">${t(L, 'coll.empty')}</p>`
-    : cur.kind === 'image'
-      ? `<img src="/v/${cur.name}" alt="${esc(cur.orig || cur.name)}" style="max-width:100%;max-height:70vh;border-radius:12px">`
-      : `<video src="/v/${cur.name}" poster="/t/${cur.name}" controls playsinline
-          style="max-width:100%;max-height:70vh;outline:none;border-radius:12px;box-shadow:0 20px 60px #000a"></video>`
 
   // A thumbnail can legitimately be absent (pipeline still running, or ffmpeg
   // unavailable). Hide the broken image rather than showing a torn tile — the
   // filename underneath still identifies the entry.
-  const strip = items.map((v, i) => `<a class="citem${i === active ? ' on' : ''}" href="/c/${c.id}?i=${i}">
-    <img src="/t/${v.name}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+  const strip = items.map((v, i) => `<a class="citem${i === active ? ' on' : ''}" href="/c/${c.id}?i=${i}"${i === active ? ' aria-current="true"' : ''}>
+    <i><img src="/t/${v.name}" alt="" loading="lazy" onerror="this.style.visibility='hidden'"></i>
     <span>${esc(v.orig || v.name)}</span>
   </a>`).join('')
 
@@ -145,38 +191,26 @@ export function collectionPage(c, items, locale = 'zh', active = 0) {
 ${cur ? `<meta property="og:image" content="/t/${cur.name}">` : ''}
 ${c.visibility === 'public' ? '' : '<meta name="robots" content="noindex">'}`
 
-  return shell(`${esc(c.title)} · ${esc(conf('title'))}`, { lang: t(L, 'p.htmlLang'), meta }, `<div class="wrap">
-  <h1>📚 ${esc(c.title)}</h1>
-  ${c.descr ? `<p class="cdesc">${esc(c.descr)}</p>` : ''}
-  <div class="stage">${media}</div>
-  ${cur ? `<div class="meta"><span>${esc(cur.orig || cur.name)}</span><span>${t(L, 'p.views', cur.views)}</span></div>` : ''}
-  <div class="cstrip">${strip}</div>
-  ${notice}
-  <footer>${t(L, 'p.poweredBy', `<a href="/">${esc(conf('title'))}</a>`)}</footer>
-</div>`, COLL_CSS)
+  return shell(`${esc(c.title)} · ${esc(conf('title'))}`, { lang: t(L, 'p.htmlLang'), meta }, `
+  <h1 class="ctitle">${esc(c.title)}</h1>
+  <p class="cdesc">${esc(c.descr || '')}</p>
+  <div class="stage">${cur ? stage(cur) : `<p class="cempty">${t(L, 'coll.empty')}</p>`}</div>
+  ${cur ? `<p class="now">${esc(cur.orig || cur.name)}</p><div class="meta"><span>${t(L, 'p.views', cur.views)}</span></div>` : ''}
+  ${items.length > 1 ? `<div class="cstrip">${strip}</div>` : ''}
+  ${notice()}`, COLL_CSS)
 }
 
-const COLL_CSS = `
-  body{justify-content:flex-start;padding-top:34px}
-  .cdesc{margin:-6px 0 14px;font-size:.84rem;color:#8b93a7;white-space:pre-wrap}
-  .cempty{margin:38px 0;color:#8b93a7;font-size:.9rem}
-  .cstrip{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-top:16px}
-  .citem{display:block;border-radius:10px;overflow:hidden;background:#0006;border:1px solid #ffffff12;
-    text-decoration:none;transition:border-color .15s}
-  .citem:hover{border-color:#7ea2ff66}
-  .citem.on{border-color:#7ea2ff}
-  .citem img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#0b0e17}
-  .citem span{display:block;padding:7px 9px;font-size:.74rem;color:#c9d2e4;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`
-
-/** Expired, used up, or revoked — a dead end that says which. */
+/** Quarantined, expired, used up, or revoked — a dead end that says which. */
 export function gonePage(reasonKey, locale = 'zh') {
   const L = locale
-  return shell(`${t(L, reasonKey)} · ${esc(conf('title'))}`,
-    { lang: t(L, 'p.htmlLang'), meta: '<meta name="robots" content="noindex">' },
-    `<div class="wrap"><div class="gate">
-  <div class="lock">🔗</div>
-  <h2>${t(L, reasonKey)}</h2>
-  <p>${t(L, 'p.askOwner')}</p>
-</div></div>`, GATE_CSS)
+  const hint = reasonKey.startsWith('c.') ? '' : `<p>${t(L, 'p.askOwner')}</p>`
+  return gate(t(L, reasonKey), L, `<div class="gate">${BROKEN}<h1>${t(L, reasonKey)}</h1>${hint}</div>`)
+}
+
+/** Still being checked by moderation; comes back by itself. */
+export function waitPage(locale = 'zh') {
+  const L = locale
+  return gate(t(L, 'c.underReview'), L,
+    `<div class="gate">${CLOCK}<h1>${t(L, 'c.underReview')}</h1><p>${t(L, 'c.underReviewHint')}</p></div>`,
+    '<meta http-equiv="refresh" content="10">')
 }

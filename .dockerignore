@@ -4,3 +4,4 @@
 **/data
 server/wwwroot
 .env
+.runtime

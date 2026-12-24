@@ -2,8 +2,8 @@
  * Moderation (鉴黄):
  *  - mode 1: local skin-pixel heuristic over sampled frames (zero-dependency,
  *    frames come from ffmpeg as raw RGB). Classic rule-based skin detection.
- *  - mode 2: external audit webhook (阿里云/腾讯云内容安全或自建) — POSTs the
- *    stream URL and expects {score:0..1} or {label}.
+ *  - mode 2: external audit webhook (阿里云/腾讯云内容安全或自建) — POSTs an
+ *    absolute, signed stream URL and expects {score:0..1} or {label}.
  * A score ≥ threshold (check_img_value %) triggers ban / delete per config.
  */
 import { conf } from './config.js'
@@ -38,8 +38,17 @@ export async function localCheck(file, kind) {
   return Math.max(...frames.map(skinRatio))
 }
 
+/**
+ * Where the audit service should fetch from: the configured link domain, or this
+ * machine for an auditor running beside us. The uploader's Host header is
+ * deliberately not used — it is theirs to forge, and pointing the auditor at a
+ * harmless decoy would be a clean way past moderation.
+ */
+export const auditBase = () =>
+  String(conf('domain') || '').trim().replace(/\/+$/, '') || `http://127.0.0.1:${process.env.PORT || 8080}`
+
 /** External audit API — returns 0..1 or null on failure. */
-export async function externalCheck(name, url) {
+export async function externalCheck(name, url, kind = 'video') {
   const api = conf('check_api_url')
   if (!api) return null
   try {
@@ -51,7 +60,7 @@ export async function externalCheck(name, url) {
         'Content-Type': 'application/json',
         ...(conf('check_api_key') ? { Authorization: `Bearer ${conf('check_api_key')}` } : {}),
       },
-      body: JSON.stringify({ name, url, type: 'video' }),
+      body: JSON.stringify({ name, url, type: kind }),
       signal: ctl.signal,
     })
     clearTimeout(t)
@@ -65,12 +74,12 @@ export async function externalCheck(name, url) {
 /**
  * Run moderation. Returns { score, flagged } — score 0..1, -1 when unchecked.
  */
-export async function moderate(file, name, kind, publicUrl) {
+export async function moderate(file, name, kind, path) {
   const mode = conf('check_img')
   if (!mode) return { score: -1, flagged: false }
   const threshold = (conf('check_img_value') || 60) / 100
   let score = -1
   if (mode === 1) score = await localCheck(file, kind).catch(() => -1)
-  else if (mode === 2) score = (await externalCheck(name, publicUrl)) ?? -1
+  else if (mode === 2) score = (await externalCheck(name, auditBase() + path, kind)) ?? -1
   return { score, flagged: score >= 0 && score >= threshold }
 }

@@ -21,7 +21,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { q } from './db.js'
 import { conf, confNum } from './config.js'
-import { classifyExt, storeUpload, TMP_DIR } from './upload.js'
+import { classifyExt, storeUpload, uploadVisibility, TMP_DIR } from './upload.js'
 import { hashBlocked, logUpload, storageReason, diskReason } from './security.js'
 import { safeName } from './util.js'
 
@@ -60,15 +60,18 @@ export function createUpload({ user, ip, orig, size, visibility }) {
   // Opening sessions is cheap for the caller and costs the server a DB row plus a
   // temp file each — cap how many one account can hold open so it cannot be used
   // to pile up rows or squat reserved space.
-  const open = q.get('SELECT COUNT(*) c FROM uploads WHERE user_id = ?', user?.id ?? 0).c
+  // Guests all share user 0, so they are counted by address instead: otherwise
+  // ten strangers' abandoned uploads would lock every other guest out.
+  sweepUploads()
+  const open = user
+    ? q.get('SELECT COUNT(*) c FROM uploads WHERE user_id = ?', user.id).c
+    : q.get('SELECT COUNT(*) c FROM uploads WHERE user_id = 0 AND ip = ?', ip).c
   if (open >= MAX_OPEN_PER_USER) return { status: 429, error: ['up.tooManySessions'] }
 
   const full = storageReason(declared) || diskReason(declared)
   if (full) return { status: 507, error: full }
 
-  const vis = visibility === 'private' || visibility === 'public'
-    ? visibility
-    : (user?.default_visibility || conf('default_visibility') || 'public')
+  const vis = uploadVisibility(visibility, user)
 
   const id = randomUUID()
   const now = Date.now()

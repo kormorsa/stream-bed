@@ -122,11 +122,20 @@ export const fmtDur = (s: number) => {
   return h ? `${h}:${String(m % 60).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`
 }
 
+/** A server timestamp (ISO or epoch ms) in the reader's own time zone. */
+export const fmtTime = (v: string | number | null | undefined) => {
+  const d = new Date(v || NaN)
+  if (Number.isNaN(d.getTime())) return '—'
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 export interface VideoItem {
   name: string; orig: string; size: number; kind: string; ext: string
   width: number; height: number; duration: number; status: string
   visibility: Visibility
   tags?: Tag[]
+  held?: boolean           // in the bin, and quarantined when it went there
   mod_score: number; username: string; ip: string; ip_region: string
   views: number; uploaded: string; url: string; player: string; thumb: string; embed: string
 }

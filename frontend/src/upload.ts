@@ -9,7 +9,7 @@
  * rather than re-sending gigabytes the server already has.
  */
 import { getToken } from './api'
-import { langHeader } from './i18n'
+import { langHeader, t } from './i18n'
 
 /** Below this a plain POST is cheaper than the session round-trips. */
 export const RESUMABLE_FROM = 16 * 1024 * 1024
@@ -24,8 +24,8 @@ export interface UploadHandle {
 
 const authHeaders = () => {
   const h: Record<string, string> = { ...langHeader() }
-  const t = getToken()
-  if (t) h.Authorization = `Bearer ${t}`
+  const token = getToken()
+  if (token) h.Authorization = `Bearer ${token}`
   return h
 }
 
@@ -53,9 +53,10 @@ function postWhole(file: File, visibility: string, h: UploadHandle): Promise<any
     xhr.onload = () => {
       let j: any = {}
       try { j = JSON.parse(xhr.responseText) } catch {}
-      xhr.status === 200 ? resolve(j) : reject(new Error(j.error || 'upload failed'))
+      xhr.status === 200 ? resolve(j) : reject(new Error(j.error || t('home.uploadFailed')))
     }
-    xhr.onerror = () => reject(new Error('network'))
+    xhr.onerror = () => reject(new Error(t('home.netError')))
+    xhr.onabort = () => reject(new Error(t('home.cancelled')))
     h.signal?.addEventListener('abort', () => xhr.abort())
     xhr.send(file)
   })
@@ -75,7 +76,8 @@ function patchChunk(id: string, blob: Blob, offset: number, total: number, h: Up
       if (xhr.status === 200 || xhr.status === 409) return resolve(Number(j.offset ?? offset))
       reject(new Error(j.error || `chunk failed (${xhr.status})`))
     }
-    xhr.onerror = () => reject(new Error('network'))
+    xhr.onerror = () => reject(new Error(t('home.netError')))
+    xhr.onabort = () => reject(new Error(t('home.cancelled')))
     h.signal?.addEventListener('abort', () => xhr.abort())
     xhr.send(blob)
   })

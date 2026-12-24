@@ -65,6 +65,7 @@ docker run -d --name stream-bed -p 8081:8080 \
 | --- | --- | --- |
 | `ADMIN_PASSWORD` | `change-me` | 首次启动创建 admin 的密码（**务必修改**） |
 | `PORT` | `8080` | 监听端口 |
+| `HOST` | 所有网卡 | 监听地址。设为 `127.0.0.1` 则只有本机能访问 |
 | `DATA_DIR` | `/app/data` | 数据目录（视频/缩略图/SQLite） |
 | `TRUST_PROXY` | `1` | 反代后取真实 IP（X-Forwarded-For） |
 | `FFMPEG_PATH` | `ffmpeg` | 自定义 ffmpeg 路径 |
@@ -94,7 +95,7 @@ docker run -d --name stream-bed -p 8081:8080 \
 | `POST /api/videos?name=…&visibility=…` | 上传（binary body）。后台开启后游客也可用 |
 | `GET /api/videos?page=&q=&status=&visibility=` | 我的视频；管理员加 `all=1` 看全站 |
 | `GET /api/videos/<name>` | 单个详情（所有者或管理员） |
-| `PATCH /api/videos/<name>` | 改可见性 `{visibility:"public"\|"private"}` |
+| `PATCH /api/videos/<name>` | 改可见性 `{visibility:"public"\|"private"\|"protected"}` |
 | `DELETE /api/videos/<name>` | 移入回收站 |
 | `POST /api/videos/bulk` | 对多个文件执行同一操作，逐个鉴权 |
 | `GET/POST /api/videos/<name>/shares` | 列出 / 签发分享链接（仅「仅分享链接」的文件） |
@@ -140,8 +141,8 @@ docker run -d --name stream-bed -p 8081:8080 \
 ├── server/
 │   ├── server.js   # 路由入口：API / 视频流 / 播放页 / 静态
 │   └── lib/        # db · config · auth · security · upload · media · moderate · player
-│                   # shares · organize · backup · webhooks · resumable · i18n · captcha
-├── test/           # smoke.sh · pipeline.sh · captcha.test.mjs
+│                   # lifecycle · shares · organize · backup · webhooks · resumable · i18n · captcha
+├── test/           # smoke.sh · pipeline.sh · captcha.test.mjs · session.test.mjs
 ├── Dockerfile      # 多阶段构建，单容器，内置 ffmpeg
 └── docker-compose.yml
 ```
@@ -170,23 +171,23 @@ DATA_DIR=/tmp/vh-test PORT=8098 ADMIN_PASSWORD=TestPass123 node server/server.js
 BASE=http://localhost:8098 ADMIN_PASSWORD=TestPass123 bash test/smoke.sh
 ```
 
-`test/smoke.sh`（291 条断言，不需要 ffmpeg）——注册开关与验证码、可见性与广场过滤、
+`test/smoke.sh`（314 条断言，不需要 ffmpeg）——注册开关与验证码、可见性与广场过滤、
 分享链接格式、双语 API、上传内容不可执行、最后一个管理员不可锁死、公开接口不泄露
-IP、设置项越界钳制、隔离内容不可重传、配额与防盗链、越权边界、缓存指令不得比访问控制活得更久、Range/路径穿越。
+IP、设置项越界钳制、隔离内容不可重传也不可由上传者自行恢复、配额与防盗链、越权边界、缓存指令不得比访问控制活得更久、Range/路径穿越。
 
 ```bash
 DATA_DIR=/tmp/vh-pipe PORT=8097 ADMIN_PASSWORD=TestPass123 node server/server.js &
 BASE=http://localhost:8097 DATA_DIR=/tmp/vh-pipe bash test/pipeline.sh
 ```
 
-`test/pipeline.sh`（33 条断言，需要 ffmpeg）——自己用 ffmpeg 造素材，验证真实
+`test/pipeline.sh`（39 条断言，需要 ffmpeg）——自己用 ffmpeg 造素材，验证真实
 转码后公开链接不失效、水印像素级确实烧录、`max_width` 等比缩放、最低分辨率
-拦截、图片管线、本地鉴黄命中隔离。
+拦截、图片管线、本地鉴黄命中隔离，以及外部审核服务收到的地址确实能取到文件。
 
-验证码模块另有单元测试（不需要起服务）：
+验证码与会话续期另有单元测试（不需要起服务）：
 
 ```bash
-node --test test/captcha.test.mjs
+node --test test/captcha.test.mjs test/session.test.mjs
 ```
 
 ## 🔒 安全说明
@@ -211,6 +212,10 @@ node --test test/captcha.test.mjs
   Cloudflare Turnstile / hCaptcha
 - ⚠️ 本地肤色鉴黄是启发式方案，误报漏报都不低（浅色墙面、沙滩易误判）。
   商业场景请用「外部审核 API」模式对接专业内容安全服务
+- 开启审核后，新文件在审核完成前一律返回 `503`。外部审核服务收到的是带签名的绝对地址，
+  域名取自「外链域名」设置；留空时用 `http://127.0.0.1:<端口>`，只适合装在同一台机器上的服务
+- 隔离状态不会因为上传者删除、恢复或重传而解除，只有管理员能解除；彻底删除已隔离的文件时，
+  它的哈希会自动加入黑名单
 
 ## 🌏 双语
 
